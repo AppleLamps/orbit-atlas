@@ -254,12 +254,18 @@ def main():
                    help="Add indexes missing from an index built by an older version, without downloading.")
     args = p.parse_args()
     target = (args.db or location()).resolve()
-    if args.status:
-        with closing(connect(target)) as db:
-            print(json.dumps({**metadata(db), "path_index": has_path_index(db)}, indent=2))
-        return
-    if args.upgrade:
-        print("Added the path-search index." if upgrade(target) else "The index is up to date.")
+    if args.status or args.upgrade:
+        if not target.is_file():
+            p.exit(1, f"No ITF index at {target}. Build one with python -m orbit_atlas.itf_index"
+                      " (add --db PATH --activate to put it elsewhere).\n")
+        try:
+            if args.upgrade:
+                print("Added the path-search index." if upgrade(target) else "The index is up to date.")
+            else:
+                with closing(connect(target)) as db:
+                    print(json.dumps({**metadata(db), "path_index": has_path_index(db)}, indent=2))
+        except (sqlite3.Error, ValueError, KeyError) as exc:
+            p.exit(1, f"{target} is not a readable ITF index ({exc}). Rebuild it.\n")
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(target.parent).free < 4 * 1024**3:

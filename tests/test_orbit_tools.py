@@ -3,7 +3,10 @@
 import gzip
 import json
 import math
+import os
 import sqlite3
+import subprocess
+import sys
 import unittest
 from contextlib import closing
 from datetime import timedelta
@@ -145,6 +148,18 @@ class PathSearchTests(unittest.TestCase):
                 new = ot.itf_path_search("486958", "2020-04-30", "2020-05-02", radius_arcsec=5)
                 self.assertNotIn("index_note", new)
                 self.assertEqual(new["leads"], old["leads"])
+
+    def test_status_without_an_index(self):
+        with TemporaryDirectory() as root:
+            for flag in ("--status", "--upgrade"):
+                with self.subTest(flag=flag):
+                    done = subprocess.run(
+                        [sys.executable, "-m", "orbit_atlas.itf_index", flag],
+                        env={**os.environ, "ORBIT_ATLAS_ITF": str(Path(root) / "none.sqlite3")},
+                        cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True)
+                    self.assertEqual(done.returncode, 1)
+                    self.assertIn("No ITF index at", done.stderr)
+                    self.assertNotIn("Traceback", done.stderr)
 
     def test_real_index_recovers_rl00js0(self):
         path = itf.location()

@@ -122,6 +122,20 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(fetch.STATUS["state"], "failed")
         self.assertIn("failed", fetch.missing_message())
 
+    def test_retries_when_the_asset_lookup_fails(self):
+        real, calls = fetch._source, []
+
+        def flaky(info, man):
+            calls.append(info["asset"])
+            if len(calls) == 1:
+                raise fetch.urllib.error.URLError("temporary DNS failure")
+            return real(info, man)
+
+        with patch.object(fetch, "_source", flaky), patch.object(fetch.time, "sleep"):
+            fetch.fetch()
+        self.assertEqual((self.data / "solar_system.sqlite").read_bytes(), self.db_bytes)
+        self.assertEqual(len(calls), 2)
+
     def test_missing_asset_reports_http_error(self):
         (self.served / "solar_system.sqlite.gz").unlink()
         with self.assertRaisesRegex(RuntimeError, "HTTP 404"):
