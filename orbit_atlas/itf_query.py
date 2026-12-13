@@ -93,6 +93,7 @@ def _waypoints(value):
         if len(row) not in (4,6):
             raise ValueError("Each ITF waypoint is UTC,station,RA,Dec[,east,north].")
         t, station, ra, dec, *motion = (s.strip() for s in row)
+        station = station.upper()  # the index stores MPC codes in uppercase, as Sky Match does
         if not itf.MPC_CODE.fullmatch(station):
             raise ValueError("Enter a three-character MPC station code for each waypoint.")
         rates = tuple(map(float,motion)) if motion else None
