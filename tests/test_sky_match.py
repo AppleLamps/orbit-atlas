@@ -79,6 +79,15 @@ class SkyMatchTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 sky.sky_match(**(args | change))
 
+    def test_fractional_seconds_any_length(self):
+        # datetime.fromisoformat on Python 3.10 accepts only 3 or 6 digits.
+        for text, micro in [("2026-06-01T03:00:00.5Z", 500000), ("2026-06-01T03:00:00.12", 120000),
+                            ("2026-06-01T03:00:00.1234", 123400), ("2026-06-01T03:00:00.12345+00:00", 123450),
+                            ("2026-06-01 03:00", 0)]:
+            with self.subTest(text=text):
+                t = sky._time(text)
+                self.assertEqual((t.microsecond, t.utcoffset().total_seconds()), (micro, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

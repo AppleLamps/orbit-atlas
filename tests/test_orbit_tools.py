@@ -3,7 +3,9 @@
 import gzip
 import json
 import math
+import sqlite3
 import unittest
+from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -116,6 +118,33 @@ class PathSearchTests(unittest.TestCase):
             with patch("orbit_atlas.itf_index.location", return_value=Path(root) / "missing.sqlite3"):
                 self.assertEqual(ot.itf_path_search("486958", "2020-04-25", "2020-05-10")["status"],
                                  "not_installed")
+
+    def test_old_index_upgrade(self):
+        orb = ot.parse_orbit("486958")
+        t = sky._time("2020-05-01T05:00:00Z")
+        ra, dec, _, _ = ot.position(orb, ot.observer(t, "W84"))
+        with TemporaryDirectory() as root:
+            gz, db = Path(root) / "f.gz", Path(root) / "itf.sqlite3"
+            with gzip.open(gz, "wb") as f:
+                f.write(mpc80("solo", t, ra, dec))
+            itf.build(gz, db, minimum=1, source_time="fixture")
+            with closing(itf.connect(db)) as c:
+                self.assertTrue(itf.has_path_index(c))
+                plan = " ".join(r[3] for r in c.execute(
+                    "EXPLAIN QUERY PLAN SELECT o.line FROM obs o JOIN (SELECT 1 AS cell, 0 AS t0, 1 AS t1) p"
+                    " ON o.cell = p.cell AND o.utc_us >= p.t0 AND o.utc_us < p.t1"))
+                self.assertIn(itf.PATH_INDEX, plan)
+            with closing(sqlite3.connect(db)) as c:  # an index built before the path index existed
+                c.execute("DROP INDEX " + itf.PATH_INDEX)
+            with patch("orbit_atlas.itf_index.location", return_value=db):
+                old = ot.itf_path_search("486958", "2020-04-30", "2020-05-02", radius_arcsec=5)
+                self.assertIn("index_note", old)
+                self.assertEqual([l["tracklet"] for l in old["leads"]], ["solo"])
+                self.assertTrue(itf.upgrade(db))
+                self.assertFalse(itf.upgrade(db))
+                new = ot.itf_path_search("486958", "2020-04-30", "2020-05-02", radius_arcsec=5)
+                self.assertNotIn("index_note", new)
+                self.assertEqual(new["leads"], old["leads"])
 
     def test_real_index_recovers_rl00js0(self):
         path = itf.location()

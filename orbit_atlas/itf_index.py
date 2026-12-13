@@ -31,9 +31,13 @@ CREATE TABLE obs(line INTEGER PRIMARY KEY, tracklet TEXT NOT NULL,
 CREATE TABLE raw_other(line INTEGER PRIMARY KEY, raw BLOB NOT NULL);
 """
 INDEXES = """
-CREATE INDEX obs_spacetime ON obs(station, cell, utc_us);
-CREATE INDEX obs_tracklet ON obs(station, tracklet, utc_us);
+CREATE INDEX IF NOT EXISTS obs_spacetime ON obs(station, cell, utc_us);
+CREATE INDEX IF NOT EXISTS obs_tracklet ON obs(station, tracklet, utc_us);
+CREATE INDEX IF NOT EXISTS obs_cell_time ON obs(cell, utc_us);
 """
+# Added after the first release: the orbit path search filters on cell and time
+# across all stations. Older indexes still work, more slowly; --upgrade adds it.
+PATH_INDEX = "obs_cell_time"
 
 
 def location():
@@ -190,6 +194,24 @@ def metadata(db):
     return meta
 
 
+def has_path_index(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+                      (PATH_INDEX,)).fetchone() is not None
+
+
+def upgrade(target):
+    """Add indexes that a snapshot built by an older Orbit Atlas lacks. Returns True if any were added."""
+    with closing(connect(target)) as db:
+        metadata(db)
+        if has_path_index(db):
+            return False
+    with closing(sqlite3.connect(target)) as db:
+        print(f"Adding the path-search index to {target}...", flush=True)
+        db.executescript(INDEXES)
+        db.commit()
+    return True
+
+
 def activate(target):
     tmp = _temp(CONFIG.parent, ".json")
     try:
@@ -228,11 +250,16 @@ def main():
     p.add_argument("--last-modified", help="HTTP Last-Modified of a local official .gz.")
     p.add_argument("--activate", action="store_true", help="Use this index from Orbit Atlas.")
     p.add_argument("--status", action="store_true", help="Show snapshot metadata without downloading.")
+    p.add_argument("--upgrade", action="store_true",
+                   help="Add indexes missing from an index built by an older version, without downloading.")
     args = p.parse_args()
     target = (args.db or location()).resolve()
     if args.status:
         with closing(connect(target)) as db:
-            print(json.dumps(metadata(db),indent=2))
+            print(json.dumps({**metadata(db), "path_index": has_path_index(db)}, indent=2))
+        return
+    if args.upgrade:
+        print("Added the path-search index." if upgrade(target) else "The index is up to date.")
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(target.parent).free < 4 * 1024**3:

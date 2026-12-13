@@ -22,6 +22,7 @@ The catalog view is one row per body with the fields of objects and extra MPC me
 - The small-body and planet elements are heliocentric with J2000 ecliptic reference. Moon elements are mean, parent-centered and use different frames. For moons use other_orbits.center, frame and details_json. For the two Puck rows the summary uses the later table entry. The Sun is the reference body and has no orbit here.
 - class is the SBDB class code for small bodies, the parent for planets and moons. TNO means trans-Neptunian object. The five recognized dwarf planets share the same catalog as other bodies. Restrict heliocentric searches to relevant classes or exclude moons and the Sun.
 - first_obs, last_obs, n_obs and arc_days refer to the primary orbit. latest_obs is the later available last-observation date across the two catalogs. It does not change the primary arc length. sigma fields are marginal uncertainties. condition_code is an orbit quality indicator. Never infer a positional error ellipse from it. Values can be null. Never substitute 0 for missing data.
+- Dates are YYYY-MM-DD text, but years before 1000 are not zero-padded (962-04-02, -43-07-23), so plain text comparison in raw SQL puts them in the wrong place. search_catalog compares and sorts dates in time order.
 - Searches return catalog matches only. An unmatched observation cannot establish discovery. Use a time-specific ephemeris and observatory for sky positions. High eccentricity alone does not establish an interstellar origin.
 
 ## Any orbit

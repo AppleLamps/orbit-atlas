@@ -125,6 +125,24 @@ fields = "id designation name kind class source a_au e q_au aphelion_au i_deg h_
 numeric = set(
     "a_au e q_au aphelion_au i_deg h_mag diameter_km arc_days n_obs period_days sigma_a_au sigma_q_au n_oppositions earth_moid_au".split()
 )
+dates = {"first_obs", "last_obs", "latest_obs"}
+DATE = re.compile(r"(-?\d{1,4})((?:-(?:\d\d|\?\?)){0,2})")
+
+
+def _date_sql(column):
+    """A text key that sorts dates in time order. Years before 1000 are stored
+    unpadded ("962-04-02", "-43-07-23"), so the stored text does not sort."""
+    cut = f"instr(substr({column},2)||'-','-')"
+    return (f"(printf('%06d',cast(substr({column},1,{cut}) as integer)+100000)"
+            f"||substr({column},{cut}+1))")
+
+
+def _date_key(value):
+    """The _date_sql key for a filter value: YYYY, YYYY-MM or YYYY-MM-DD."""
+    match = DATE.fullmatch(str(value).strip())
+    if not match:
+        raise ValueError("Enter dates as YYYY-MM-DD")
+    return f"{int(match[1]) + 100000:06d}{match[2]}"
 
 
 def search(filters=None, order="id", limit=30, offset=0, label=""):
@@ -158,13 +176,19 @@ def search(filters=None, order="id", limit=30, offset=0, label=""):
                 v = float(v)
                 if not math.isfinite(v):
                     raise ValueError("Enter a finite number")
+            if key in dates:
+                cond.append(_date_sql(key) + op + "?")
+                args.append(_date_key(v))
+                continue
             cond.append(key + op + "?")
             args.append(v)
         column = order.removeprefix("-")
         if column not in fields:
             raise ValueError("Unknown sort field")
         order_by = (
-            column + (" desc" if order.startswith("-") else " asc") + " nulls last,id"
+            (_date_sql(column) if column in dates else column)
+            + (" desc" if order.startswith("-") else " asc")
+            + " nulls last,id"
         )
         sql = (
             "select "
