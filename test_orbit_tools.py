@@ -1,0 +1,133 @@
+"""Tests for supplied-orbit predictions and the ITF path search."""
+
+import gzip
+import json
+import math
+import unittest
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import itf_index as itf
+import orbit_tools as ot
+import sky_match as sky
+
+UTC = "2026-06-01T03:00:00Z"
+ARROKOTH = (298.3647480121, -19.1402808003)
+RL00JS0 = {"label": "RL00js0", "epoch_jd": 2460862.0, "a_au": 98.8707, "e": 0.40408,
+           "i_deg": 39.9071, "node_deg": 78.258, "peri_deg": 124.074, "ma_deg": 18.059,
+           "arc": ["2016-06-07", "2026-06-12"]}
+
+
+def mpc80(track, when, ra, dec, station="W84"):
+    day = when.day + (when.hour * 3600 + when.minute * 60 + when.second + when.microsecond / 1e6) / 86400
+    h = ra / 15
+    hh, mm = int(h), int((h - int(h)) * 60)
+    ss = (h - hh - mm / 60) * 3600
+    sign = "-" if dec < 0 else "+"
+    d = abs(dec)
+    dd, dm = int(d), int((d - int(d)) * 60)
+    ds = (d - dd - dm / 60) * 3600
+    return (f"{track:>12}  C{when.year:04d} {when.month:02d} {day:08.5f} "
+            f"{hh:02d} {mm:02d} {ss:05.2f} {sign}{dd:02d} {dm:02d} {ds:04.1f}"
+            f"{'':22}{station:3}").encode("ascii")
+
+
+class OrbitInputTests(unittest.TestCase):
+    def test_bad_orbits(self):
+        good = dict(RL00JS0)
+        for change in [dict(e=1.0), dict(e=None), dict(a_au=-1), dict(i_deg=200),
+                       dict(ma_deg=None), dict(epoch_jd=None), dict(arc=["2025-01-01"])]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                ot.parse_orbit({**good, **change})
+        for text in ["", "{not json", "no such object 12345", "ATLAS", "Phobos"]:
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                ot.parse_orbit(text)
+
+    def test_q_form_matches_a_form(self):
+        a = ot.parse_orbit(RL00JS0)
+        b = ot.parse_orbit({**RL00JS0, "a_au": None, "q_au": RL00JS0["a_au"] * (1 - RL00JS0["e"])})
+        self.assertAlmostEqual(a["a_au"], b["a_au"], places=9)
+        t = sky._time(UTC)
+        self.assertEqual(ot.position(a, ot.observer(t, "X05"))[:2], ot.position(b, ot.observer(t, "X05"))[:2])
+
+
+class PredictionTests(unittest.TestCase):
+    def test_catalog_orbit_matches_sky_match(self):
+        p = ot.predict_orbit("486958", UTC, "X05")
+        self.assertLess(math.hypot(*sky._offset(ARROKOTH, (p["ra_deg"], p["dec_deg"]))), 0.001)
+        self.assertAlmostEqual(p["motion"]["east_arcsec_h"], -1.81, delta=0.02)
+        g = ot.predict_orbit("486958", UTC, "500")
+        self.assertLess(math.hypot(*sky._offset(ARROKOTH, (g["ra_deg"], g["dec_deg"]))), 1.0)
+        with self.assertRaises(ValueError):
+            ot.predict_orbit("486958", UTC, "F51")
+
+    def test_json_orbit_in_sky_match(self):
+        row = ot.parse_orbit("486958")
+        elements = {k: row[k] for k in ("epoch_jd", "a_au", "e", "i_deg", "node_deg", "peri_deg", "ma_deg")}
+        result = sky.sky_match(*ARROKOTH, UTC, "X05", 1, orbit=json.dumps(elements))
+        s = result["supplied_orbit"]
+        self.assertLess(s["separation_arcsec"], 0.01)
+        self.assertTrue(s["within_first_radius"])
+        self.assertIsNone(sky.sky_match(*ARROKOTH, UTC, "X05", 1)["supplied_orbit"])
+        paired = sky.sky_match(*ARROKOTH, UTC, "X05", 1, 298.36422, -19.14036,
+                               "2026-06-01T04:00:00Z", orbit="486958")["supplied_orbit"]
+        self.assertIn("separation2_arcsec", paired)
+        self.assertLess(paired["motion_error_arcsec_h"], 1.0)
+
+
+class PathSearchTests(unittest.TestCase):
+    def test_synthetic_index(self):
+        orb = ot.parse_orbit("486958")
+        def at(iso):
+            t = sky._time(iso)
+            ra, dec, _, _ = ot.position(orb, ot.observer(t, "W84"))
+            return t, ra, dec
+        rows = []
+        for track, iso in [("good1", "2020-05-01T05:00:00Z"), ("good1", "2020-05-01T06:00:00Z"),
+                           ("good2", "2020-05-03T05:00:00Z"), ("good2", "2020-05-03T05:40:00Z")]:
+            t, ra, dec = at(iso)
+            rows.append(mpc80(track, t, ra, dec))
+        t, ra, dec = at("2020-05-02T05:00:00Z")
+        rows.append(mpc80("decoy", t, ra + 2 / 3600, dec))
+        t2 = t + timedelta(hours=1)
+        rows.append(mpc80("decoy", t2, ra + 2 / 3600 + 30 / 3600, dec))  # 30"/h eastward
+        rows.append(mpc80("far", t, ra + 1, dec))
+        with TemporaryDirectory() as root:
+            gz, db = Path(root) / "f.gz", Path(root) / "itf.sqlite3"
+            with gzip.open(gz, "wb") as f:
+                f.write(b"\n".join(rows))
+            itf.build(gz, db, minimum=1, source_time="fixture")
+            with patch("itf_index.location", return_value=db):
+                r = ot.itf_path_search("486958", "2020-04-25", "2020-05-10", radius_arcsec=5)
+                self.assertEqual(r["status"], "searched")
+                self.assertEqual(sorted(l["tracklet"] for l in r["leads"]), ["good1", "good2"])
+                self.assertTrue(all(l["status"] == "motion_consistent" for l in r["leads"]))
+                self.assertTrue(all(l["separation_arcsec"] < 0.5 for l in r["leads"]))
+                self.assertEqual(r["motion_inconsistent_excluded"], 1)
+                both = ot.itf_path_search("486958", "2020-04-25", "2020-05-10", radius_arcsec=5,
+                                          include_inconsistent=True)
+                self.assertIn("decoy", [l["tracklet"] for l in both["leads"]])
+                none = ot.itf_path_search("486958", "2021-01-01", "2021-02-01", radius_arcsec=5)
+                self.assertEqual(none["leads"], [])
+                with self.assertRaises(ValueError):
+                    ot.itf_path_search("486958", "2020-05-10", "2020-04-25")
+            with patch("itf_index.location", return_value=Path(root) / "missing.sqlite3"):
+                self.assertEqual(ot.itf_path_search("486958", "2020-04-25", "2020-05-10")["status"],
+                                 "not_installed")
+
+    def test_real_index_recovers_rl00js0(self):
+        path = itf.location()
+        if not path.is_file():
+            self.skipTest("local ITF index not installed")
+        r = ot.itf_path_search(json.dumps(RL00JS0), "2025-06-01", "2025-08-01", radius_arcsec=10)
+        tracklets = {l["tracklet"] for l in r["leads"]}
+        if "RL00js0" not in tracklets and r["lead_count"] == 0:
+            self.skipTest("RL00js0 not in this ITF snapshot (it may have been linked)")
+        self.assertEqual(tracklets, {"RL00js0"})
+        self.assertTrue(any(l["status"] == "motion_consistent" for l in r["leads"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

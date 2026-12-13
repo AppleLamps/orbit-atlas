@@ -27,6 +27,10 @@ The MPC extended file listed five primary designations as secondaries of other o
 | 2024 WR106 | 2014 OW12 |
 | 2025 MH352 | 2016 LB89 |
 
+## Possible duplicates
+
+The duplicate scan stores 173 candidate pairs: 168 position matches (29 in tier A), the five MPC extended-file links above, and 2025 MW109 with 139P from the MPC identifier service. Two MPC extended-file orbits, 2016 LB89 and 2003 QN125, were fitted with the observations of 2025 MH352 and 2001 FO223. MPC's live records on December 13, 2026 UTC list 4 and 3 observations for them. Sky Match ignores both MPC solutions. The records remain separate, as JPL and MPC list them.
+
 ## Reproducible checks
 
 The release passed SQLite quick_check, table counts, orphan checks, multiple-identifier tests and filtered query tests. The SBDB TNO class contains 8,483 objects, including 45 with q above 50 AU and 1,444 with reported arcs of at most 30 days. An additional 366 have missing arc lengths. The class is a catalog label. No inference about novelty or the need for follow-up is implied.

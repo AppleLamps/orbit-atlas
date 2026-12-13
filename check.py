@@ -62,6 +62,31 @@ def test():
         assert scalar("select count(*) from objects where kind='planet'") == 8
         assert scalar("select count(*) from objects where kind='interstellar'") == 3
         assert not resolve(c, "' OR 1=1 --")
+        # Possible duplicates: symmetric, valid IDs, no self pairs, known cases present.
+        assert (
+            scalar(
+                "select count(distinct min(id,other_id)||':'||max(id,other_id)) from possible_duplicates"
+            )
+            == summary["possible_duplicate_pairs"]
+        )
+        assert scalar("select count(*) from orbit_flags") == summary["orbit_flags"]
+        assert scalar("select count(*) from possible_duplicates where id=other_id") == 0
+        assert (
+            scalar(
+                "select count(*) from possible_duplicates p left join possible_duplicates q"
+                " on q.id=p.other_id and q.other_id=p.id and q.evidence=p.evidence where q.id is null"
+            )
+            == 0
+        )
+        for t, col in [("possible_duplicates", "id"), ("possible_duplicates", "other_id"), ("orbit_flags", "id")]:
+            assert (
+                scalar(f"select count(*) from {t} a left join objects o on a.{col}=o.id where o.id is null")
+                == 0
+            )
+        hf26 = resolve(c, "2026 HF26")[0]
+        assert resolve(c, "706")[0] in {d["id"] for d in record(c, hf26)["possible_duplicates"]}
+        assert [f["solution"] for f in record(c, resolve(c, "2016 LB89")[0])["orbit_flags"]] == ["mpc_alternate"]
+        print("possible duplicate pairs", summary["possible_duplicate_pairs"])
         for kind in [
             "dwarf planet",
             "moon",

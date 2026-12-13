@@ -90,6 +90,9 @@ summary{cursor:pointer;color:var(--green);margin:20px 0;font-weight:600}
 .grid>div{background:var(--paper);padding:14px}
 .grid b{display:block;font:16px var(--mono);word-break:break-word;margin-top:4px}
 #alias{overflow-wrap:anywhere;margin-bottom:24px}
+#dups:not(:empty){margin:-8px 0 22px;padding:12px 14px;border-left:3px solid var(--rust);background:#f8eee6}
+#dups p{margin:4px 0;font-size:14px;color:var(--ink)}#dups p:first-child{margin-top:0}
+#dups button{border:0;padding:0;background:none;color:var(--green);font-weight:600;text-decoration:underline;text-underline-offset:3px}
 footer{border-top:1px solid #c9d0c5;margin-top:36px;padding-top:20px;font-size:12px}
 @media(max-width:960px){
   .bar{gap:30px}#count{display:none}.filters,.exposure{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -213,6 +216,11 @@ footer{border-top:1px solid #c9d0c5;margin-top:36px;padding-top:20px;font-size:1
 <p>Enter a predicted position for each date and station, one per line. Supply east and north motion in arcseconds per hour to test whether a tracklet moves as predicted.</p>
 <label>Predicted waypoints (CSV)<textarea name="itf_waypoints" rows="3" maxlength="10000" placeholder="UTC,station,RA,Dec[,east,north]"></textarea></label>
 </details>
+<details class="itf-waypoints">
+<summary>Compare with your own orbit</summary>
+<p>Enter any catalog designation, or JSON elements (heliocentric J2000 ecliptic: epoch_jd, a_au or q_au, e below 1, i_deg, node_deg, peri_deg, ma_deg or tp_jd). Sky Match predicts it at your exposures.</p>
+<label>Orbit<textarea name="orbit" rows="3" maxlength="4000" placeholder='2025 NQ549  or  {"epoch_jd":2460862.0,"a_au":98.87,"e":0.404,"i_deg":39.9,"node_deg":78.26,"peri_deg":124.07,"ma_deg":18.06}'></textarea></label>
+</details>
 <label class="compare"><input id="compare" type="checkbox" aria-controls="second">Compare motion with a second exposure at this site</label>
 <div id="second" class="exposure" hidden>
 <label>Second RA (°)<input name="ra2_deg" type="number" step="any" min="0" max="360" required disabled></label>
@@ -221,7 +229,7 @@ footer{border-top:1px solid #c9d0c5;margin-top:36px;padding-top:20px;font-size:1
 </div>
 <div class="flex"><button class="accent" id="match"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#target"/></svg>Find matches</button><button type="button" id="sample">Load example</button><button class="quiet" type="reset"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#reset"/></svg>Reset</button></div>
 </form>
-<div id="skyStatus" role="status"></div><small id="skyNotes"></small>
+<div id="skyStatus" role="status"></div><small id="skyNotes"></small><p id="orbitResult" class="note" hidden></p>
 <div class="scroll" id="skyResults" hidden><table><thead><tr>
 <th>Object</th><th>Predicted RA (°)</th><th>Predicted Dec (°)</th><th>Separation (″)</th>
 <th>East / North (″/h)</th><th id="motionError">Motion error (″/h)</th><th>Orbit source</th><th>Arc (days)</th>
@@ -231,10 +239,26 @@ footer{border-top:1px solid #c9d0c5;margin-top:36px;padding-top:20px;font-size:1
 <p id="itfStatus" role="status"></p>
 <div id="itfRows"></div>
 </section>
+<section class="itf-panel" aria-labelledby="path-heading">
+<h2 id="path-heading">Search the MPC Unlinked File along an orbit</h2>
+<p>Look for unlinked tracklets on an orbit's predicted path. The radius applies inside the orbit's observed arc and grows by the daily amount outside it. Each tracklet is tested against the predicted motion.</p>
+<form id="pathForm">
+<div class="exposure">
+<label class="midpoint">Orbit<input name="orbit" placeholder="Designation or JSON elements" required></label>
+<label>From (UTC)<input name="start" type="date" required></label>
+<label>To (UTC)<input name="end" type="date" required></label>
+<label>Radius (″)<input name="radius_arcsec" type="number" step="any" min="0.1" max="7200" value="30" required></label>
+<label>Growth (″/day)<input name="growth_arcsec_per_day" type="number" step="any" min="0" max="3600" value="0"></label>
+</div>
+<div class="flex"><button class="accent" id="pathRun">Search along path</button></div>
+</form>
+<p id="pathStatus" role="status"></p>
+<div id="pathRows"></div>
+</section>
 <small class="note"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>These two-body predictions include observatory parallax and light travel. They can drift over time, especially for arcs of 30 days or less. A missing match cannot establish discovery.</small>
 </section>
 <footer>NASA / JPL Solar System Dynamics &nbsp; · &nbsp; Minor Planet Center &nbsp; · &nbsp; Moon orbits are relative to their parent. Missing values appear as dashes. Orbital elements refer to the listed epoch.</footer>
-<dialog id="detail"><div class="spread"><small id="meta"></small><button onclick="detail.close()">Close</button></div><h2 id="title"></h2><p id="alias"></p><div class="grid" id="metrics"></div><details><summary>All fields and source solutions</summary><pre id="json"></pre></details><button class="accent" id="copy">Copy JSON</button></dialog></main>
+<dialog id="detail"><div class="spread"><small id="meta"></small><button onclick="detail.close()">Close</button></div><h2 id="title"></h2><p id="alias"></p><div id="dups"></div><div class="grid" id="metrics"></div><details><summary>All fields and source solutions</summary><pre id="json"></pre></details><button class="accent" id="copy">Copy JSON</button></dialog></main>
 <script>
 const $=id=>document.getElementById(id),f=$('form'),fmt=(n,k=5)=>n==null?'—':typeof n==='number'?Number(n.toPrecision(k)).toLocaleString('en-US',{maximumSignificantDigits:k}):n;
 let off=0,seq=0;
@@ -255,11 +279,22 @@ function bodyMark(o){
   return svg;
 }
 function add(parent,tag,text){let el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
-async function show(id){const o=await fetch('/object?id='+id).then(r=>r.json());$('meta').textContent=o.kind.toUpperCase()+'  /  '+o.source+'  /  '+o.id;$('title').textContent=o.name||o.designation;$('alias').textContent=o.aliases.join('  ·  ');$('metrics').replaceChildren();
+async function show(id){const o=await fetch('/object?id='+id).then(r=>r.json());$('meta').textContent=o.kind.toUpperCase()+'  /  '+o.source+'  /  '+o.id;$('title').textContent=o.name||o.designation;$('alias').textContent=o.aliases.join('  ·  ');showDups(o);$('metrics').replaceChildren();
 for(const [k,key] of Object.entries({'Semimajor axis (AU)':'a_au','Perihelion (AU)':'q_au','Inclination (°)':'i_deg','Eccentricity':'e','Period (days)':'period_days','H (mag)':'h_mag','JPL / primary obs.':'n_obs','MPC observations':'mpc_n','Last seen':'latest_obs'})){
 let el=add($('metrics'),'div','');add(el,'small',k);add(el,'b',fmt(key==='mpc_n'?o.mpc_orbit?.n_obs:o[key],7))}
-$('json').textContent=JSON.stringify(o,null,2);$('copy').textContent='Copy JSON';document.querySelector('details').open=false;$('detail').showModal()}
-$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('json').textContent);$('copy').textContent='Copied'}catch{document.querySelector('details').open=true;$('copy').textContent='Select and copy text above'}};
+$('json').textContent=JSON.stringify(o,null,2);$('copy').textContent='Copy JSON';document.querySelector('#detail details').open=false;if(!$('detail').open)$('detail').showModal()}
+function dupEvidence(d){return d.evidence==='position'?'Position match, tier '+d.tier+' · '+d.separation_arcsec.toFixed(1)+'″ at JD '+d.epoch_jd.toFixed(1)+(d.dh_mag==null?'':' · ΔH '+d.dh_mag):d.evidence==='curated'?'Linked by MPC (checked by hand)':'Linked in the MPC extended file'}
+function showDups(o){
+  const box=$('dups');box.replaceChildren();
+  for(const d of o.possible_duplicates||[]){
+    const p=add(box,'p','');p.append('May be the same object as ');
+    const b=add(p,'button',d.name||d.designation);b.onclick=()=>show(d.id);
+    p.append(' · '+dupEvidence(d)+'. '+d.note);
+  }
+  if(o.possible_duplicates?.length)add(box,'p','Candidates only. JPL and MPC have not merged these records.').className='caution';
+  for(const f of o.orbit_flags||[])add(box,'p',f.note).className='caution';
+}
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('json').textContent);$('copy').textContent='Copied'}catch{document.querySelector('#detail details').open=true;$('copy').textContent='Select and copy text above'}};
 async function run(start=0){off=start;let s=++seq;let p=new URLSearchParams(new FormData(f));p.set('order',$('order').value);p.set('offset',off);p.set('limit',31);if(/^[a-z]{3}$/i.test(p.get('class')))p.set('class',p.get('class').toUpperCase());$('status').textContent='Searching…';
 try{const rows=await fetch('/search?'+p).then(r=>r.json());if(s!==seq)return;$('rows').replaceChildren();$('status').textContent=rows.length?'Results '+(start+1)+'–'+(start+Math.min(30,rows.length)):'No matches. Check the spelling or reset filters.';$('prev').disabled=!start;$('next').disabled=rows.length<=30;
 for(const o of rows.slice(0,30)){let tr=add($('rows'),'tr','');tr.dataset.id=o.id;tr.onclick=()=>show(o.id);const first=add(tr,'td','');first.append(bodyMark(o));add(first,'button',o.name||o.designation);if(o.name&&o.name!==o.designation)add(first,'small',o.designation);
@@ -297,6 +332,7 @@ function clearSky(){
   skySeq++;$('match').disabled=false;$('skyResults').hidden=true;
   $('skyRows').replaceChildren();$('skyStatus').textContent='';$('skyNotes').textContent='';
   $('itfPanel').hidden=true;$('itfRows').replaceChildren();$('itfStatus').textContent='';
+  $('orbitResult').hidden=true;$('orbitResult').textContent='';
 }
 skyForm.oninput=clearSky;
 skyForm.onreset=()=>{clearSky();queueMicrotask(toggleSecond)};
@@ -342,7 +378,15 @@ function renderItf(data){
   }
 }
 
+function showSupplied(o,paired){
+  const el=$('orbitResult');if(!o){el.hidden=true;return}
+  el.hidden=false;
+  el.textContent='Your orbit ('+(o.orbit.label||'supplied')+'): predicted '+o.ra_deg.toFixed(6)+'°, '+o.dec_deg.toFixed(6)+
+    '° · separation '+o.separation_arcsec.toFixed(2)+'″'+(paired?' / '+o.separation2_arcsec.toFixed(2)+'″ · motion error '+o.motion_error_arcsec_h.toFixed(3)+' ″/h':'')+
+    ' · motion '+motionText(o.motion)+' ″/h · Δ '+o.delta_au.toFixed(2)+' au'+(o.within_first_radius?'':' · outside the radius');
+}
 function displayMatches(data){
+  showSupplied(data.supplied_orbit,!!data.observed_motion);
   const paired=!!data.observed_motion;
   const count=data.total===1?'1 catalog orbit candidate':data.total?data.matches.length+' of '+data.total+' catalog orbit candidates':'No catalog orbit match in this radius';
   renderItf(data.itf);
@@ -376,10 +420,29 @@ function displayMatches(data){
     }
     add(tr,'td',o.arc_days==null?'Unknown':fmt(o.arc_days));
     if(o.short_arc)add(obj,'small','Short arc').className='caution';
+    for(const d of o.possible_duplicates||[])add(obj,'small','May be the same object as '+(d.name||d.designation)+(d.in_results?' (also listed)':'')).className='caution';
     for(const cell of tr.cells)cell.dataset.label=headers[cell.cellIndex].textContent;
   }
   $('skyResults').hidden=!data.matches.length;
 }
+$('pathForm').onsubmit=async e=>{
+  e.preventDefault();const params=new URLSearchParams(new FormData($('pathForm')));
+  $('pathRun').disabled=true;$('pathStatus').textContent='Searching the unlinked file…';$('pathRows').replaceChildren();
+  try{
+    const response=await fetch('/itf-path?'+params),data=await response.json();
+    if(!response.ok){$('pathStatus').textContent=data.error;return}
+    if(data.status!=='searched'){$('pathStatus').textContent=data.message;return}
+    $('pathStatus').textContent=data.lead_count+' lead'+(data.lead_count===1?'':'s')+' · '+data.candidates_in_radius+' positions within the radius · '+
+      data.motion_inconsistent_excluded+' tracklets excluded for wrong motion · Snapshot '+(data.snapshot.source_modified||data.snapshot.indexed_utc)+'. '+data.message;
+    const label={motion_consistent:'Motion matches',motion_unverified:'Motion not tested',motion_inconsistent:'Motion does not match'};
+    for(const l of data.leads){
+      const g=add($('pathRows'),'details','');
+      add(g,'summary',label[l.status]+' · '+(l.tracklet||'unnamed')+' · '+l.station+' · '+l.utc+' · '+l.separation_arcsec.toFixed(1)+'″ of '+l.search_radius_arcsec.toFixed(0)+'″ · '+l.observations+' obs');
+      const ul=add(g,'ul','');for(const line of l.mpc80)add(add(ul,'li',''),'code',line);
+    }
+  }catch{$('pathStatus').textContent='Path search failed. Check the local server.'}
+  finally{$('pathRun').disabled=false}
+};
 skyForm.onsubmit=async e=>{
   e.preventDefault();clearSky();const seq=skySeq;
   $('match').disabled=true;$('skyStatus').textContent='Calculating positions…';

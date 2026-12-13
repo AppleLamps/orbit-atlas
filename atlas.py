@@ -45,6 +45,39 @@ def resolve(c, label):
     )
 
 
+def _has_table(c, name):
+    return c.execute(
+        "select 1 from sqlite_master where type='table' and name=?", (name,)
+    ).fetchone() is not None
+
+
+def duplicates_for(c, i):
+    """Other records that may describe the same body (see duplicates.py)."""
+    if not _has_table(c, "possible_duplicates"):
+        return []
+    return [
+        dict(r)
+        for r in c.execute(
+            """select p.other_id as id, o.designation, o.name, p.evidence, p.tier,
+            p.separation_arcsec, p.epoch_jd, p.dh_mag, p.note
+            from possible_duplicates p join objects o on o.id=p.other_id
+            where p.id=? order by p.tier, p.separation_arcsec nulls first, p.other_id""",
+            (i,),
+        )
+    ]
+
+
+def orbit_flags_for(c, i):
+    if not _has_table(c, "orbit_flags"):
+        return []
+    return [
+        dict(r)
+        for r in c.execute(
+            "select solution, flag, note from orbit_flags where id=? order by solution", (i,)
+        )
+    ]
+
+
 def record(c, i):
     r = c.execute("select * from catalog where id=?", (i,)).fetchone()
     if not r:
@@ -66,6 +99,12 @@ def record(c, i):
         extra.append(v)
     if extra:
         out["additional_orbits"] = extra
+    duplicates = duplicates_for(c, i)
+    if duplicates:
+        out["possible_duplicates"] = duplicates
+    flags = orbit_flags_for(c, i)
+    if flags:
+        out["orbit_flags"] = flags
     return out
 
 
@@ -179,6 +218,27 @@ def serve(open_browser=True):
                         except OSError:
                             status = 500
                             data = {"error": "Could not read earth.bin. Restore the bundled Earth positions."}
+                    elif u.path in ("/predict", "/itf-path"):
+                        from orbit_tools import itf_path_search, predict_orbit
+                        try:
+                            if u.path == "/predict":
+                                data = predict_orbit(q["orbit"], q["utc"], q.get("observatory", "500"))
+                            else:
+                                data = itf_path_search(
+                                    q["orbit"], q["start"], q["end"],
+                                    q.get("radius_arcsec", 30), q.get("growth_arcsec_per_day", 0),
+                                    q.get("max_radius_arcsec", 1800), q.get("limit", 50),
+                                    q.get("include_inconsistent") in ("1", "true", "on"),
+                                )
+                        except KeyError:
+                            status = 400
+                            data = {"error": "Supply an orbit and the required dates or time."}
+                        except ValueError as exc:
+                            status = 400
+                            data = {"error": str(exc)}
+                        except OSError:
+                            status = 500
+                            data = {"error": "Could not read earth.bin or the ITF index."}
                     elif u.path == "/object":
                         data = lookup("id:" + str(int(q["id"])))["records"][0]
                     elif u.path == "/counts":

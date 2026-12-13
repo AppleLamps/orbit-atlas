@@ -151,6 +151,10 @@ def assemble():
     import enrich
 
     enrich.apply(c)
+    import duplicates
+
+    log("Checking for possible duplicates")
+    duplicate_counts = duplicates.apply(c, log)
     for name, url in (
         list(download.urls.items())
         + [
@@ -208,6 +212,7 @@ def assemble():
         "select count(*) from mpc_orbits where id>0"
     ).fetchone()[0]
     counts["sbdb_rows"] = d.execute("select count(*) from j").fetchone()[0]
+    counts.update(duplicate_counts)
     log(counts)
     if c.execute("pragma quick_check").fetchone()[0] != "ok":
         raise ValueError("SQLite check failed")
