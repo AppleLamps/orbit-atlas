@@ -352,6 +352,7 @@ def itf_path_search(orbit: str, start: str, end: str, radius_arcsec: float = 30,
     try:
         with closing(itf.connect(path)) as meta_db:
             meta = itf.metadata(meta_db)
+            indexed = itf.has_path_index(meta_db)
         with closing(_connect_itf(path)) as db:
             db.execute("CREATE TEMP TABLE path(cell INTEGER, t0 INTEGER, t1 INTEGER)")
             db.executemany("INSERT INTO temp.path VALUES(?,?,?)", merged)
@@ -414,7 +415,9 @@ def itf_path_search(orbit: str, start: str, end: str, radius_arcsec: float = 30,
         return {"status": "unavailable", "message": f"ITF not searched: {exc}", "leads": []}
     order = {"motion_consistent": 0, "motion_unverified": 1, "motion_inconsistent": 2}
     leads.sort(key=lambda d: (order[d["status"]], d["separation_arcsec"] / d["search_radius_arcsec"]))
-    return {"status": "searched", "snapshot": meta, "orbit": _summary(orb),
+    note = {} if indexed else {"index_note": "This ITF index predates the path-search index, so every "
+                               "search reads the whole file. Run python -m orbit_atlas.itf_index --upgrade."}
+    return {**note, "status": "searched", "snapshot": meta, "orbit": _summary(orb),
             "window": [t0.isoformat().replace("+00:00", "Z"), t1.isoformat().replace("+00:00", "Z")],
             "radius_model": {"radius_arcsec": base, "growth_arcsec_per_day": growth,
                              "max_radius_arcsec": cap, "arc_jd_utc": list(arc)},

@@ -26,13 +26,21 @@ LEAPS = (197207, 197301, 197401, 197501, 197601, 197701, 197801, 197901,
          201207, 201507, 201701)
 
 
+UTC_TIME = re.compile(
+    r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,6}))?)?(?:Z|\+00:00)?"
+)
+
+
 def _time(value):
-    if not isinstance(value, str) or not re.fullmatch(
-        r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d{1,6})?)?(?:Z|\+00:00)?", value
-    ):
+    match = UTC_TIME.fullmatch(value) if isinstance(value, str) else None
+    if not match:
         raise ValueError("Use a UTC midpoint such as 2026-06-01T03:00:00Z.")
+    # Built from the parts: datetime.fromisoformat on Python 3.10 accepts only
+    # 3 or 6 fractional digits, and the pattern above allows 1 to 6.
+    *parts, fraction = match.groups()
     try:
-        t = datetime.fromisoformat(value.removesuffix("Z")).replace(tzinfo=timezone.utc)
+        t = datetime(*(int(p or 0) for p in parts), int((fraction or "").ljust(6, "0")),
+                     tzinfo=timezone.utc)
     except ValueError:
         raise ValueError("Invalid UTC date or time.") from None
     if not 1972 <= t.year < 2100:

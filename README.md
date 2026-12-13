@@ -171,7 +171,7 @@ python -m orbit_atlas.itf_index --status
 python -m orbit_atlas.itf_index
 ```
 
-The first command builds the index (about 4 GB of free space needed) and saves its location in `data/itf-location.json`. The second reports its status, and the third refreshes it. `--source path/to/itf.txt.gz` reuses a downloaded copy, and the `ORBIT_ATLAS_ITF` environment variable overrides the location for one session. A refresh builds and validates a new file before replacing the old one.
+The first command builds the index (about 4 GB of free space needed) and saves its location in `data/itf-location.json`. The second reports its status, and the third refreshes it. An index built by an earlier version lacks the index that the path search needs and reads the whole file on every search; `python -m orbit_atlas.itf_index --upgrade` adds it in place without downloading. `--source path/to/itf.txt.gz` reuses a downloaded copy, and the `ORBIT_ATLAS_ITF` environment variable overrides the location for one session. A refresh builds and validates a new file before replacing the old one.
 
 Sky Match sorts ITF hits into a **probable same observation** (same station within 2 seconds and 2 arcseconds), a **timestamp-offset lead** (two or more matching positions with agreeing motion), and a **possible archival night** (a different date with consistent tracklet motion). A single coincidence stays an unverified lead. When the index is missing, results say **ITF not searched**.
 
