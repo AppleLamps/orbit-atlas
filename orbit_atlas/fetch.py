@@ -70,6 +70,8 @@ def _source(info, man):
         with _open(api, {**auth, "Accept": "application/vnd.github+json"}) as r:
             release = json.load(r)
     except urllib.error.HTTPError as e:
+        if e.code not in (401, 403, 404):
+            raise  # a server error: _download retries it
         raise RuntimeError(
             f"GitHub returned HTTP {e.code} for release {man['release']} of {man['repository']}. "
             "Check that the release exists and that the token can read the repository."
@@ -107,13 +109,17 @@ def _download(info, man, progress):
         have = 0
     h = _sha256(part) if have else hashlib.sha256()
     started = time.monotonic()
+    source = None
     for attempt in range(5):
         if have == total:
             break
-        url, headers = _source(info, man)
-        if have:
-            headers = {**headers, "Range": f"bytes={have}-"}
         try:
+            # Inside the retry: the token path asks the GitHub API for the asset URL first.
+            if source is None:
+                source = _source(info, man)
+            url, headers = source
+            if have:
+                headers = {**headers, "Range": f"bytes={have}-"}
             with _open(url, headers) as r:
                 if have and r.status != 206:
                     have, h = 0, hashlib.sha256()  # server ignored the range: start over

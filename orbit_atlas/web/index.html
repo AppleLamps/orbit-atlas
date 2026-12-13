@@ -279,7 +279,7 @@ function bodyMark(o){
   return svg;
 }
 function add(parent,tag,text){let el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
-async function show(id){const o=await fetch('/object?id='+id).then(r=>r.json());$('meta').textContent=o.kind.toUpperCase()+'  /  '+o.source+'  /  '+o.id;$('title').textContent=o.name||o.designation;$('alias').textContent=o.aliases.join('  ·  ');showDups(o);$('metrics').replaceChildren();
+async function show(id){const response=await fetch('/object?id='+id),o=await response.json();if(!response.ok){$('status').textContent=o.error;return}$('meta').textContent=o.kind.toUpperCase()+'  /  '+o.source+'  /  '+o.id;$('title').textContent=o.name||o.designation;$('alias').textContent=o.aliases.join('  ·  ');showDups(o);$('metrics').replaceChildren();
 for(const [k,key] of Object.entries({'Semimajor axis (AU)':'a_au','Perihelion (AU)':'q_au','Inclination (°)':'i_deg','Eccentricity':'e','Period (days)':'period_days','H (mag)':'h_mag','JPL / primary obs.':'n_obs','MPC observations':'mpc_n','Last seen':'latest_obs'})){
 let el=add($('metrics'),'div','');add(el,'small',k);add(el,'b',fmt(key==='mpc_n'?o.mpc_orbit?.n_obs:o[key],7))}
 $('json').textContent=JSON.stringify(o,null,2);$('copy').textContent='Copy JSON';document.querySelector('#detail details').open=false;if(!$('detail').open)$('detail').showModal()}
@@ -296,7 +296,7 @@ function showDups(o){
 }
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('json').textContent);$('copy').textContent='Copied'}catch{document.querySelector('#detail details').open=true;$('copy').textContent='Select and copy text above'}};
 async function run(start=0){off=start;let s=++seq;let p=new URLSearchParams(new FormData(f));p.set('order',$('order').value);p.set('offset',off);p.set('limit',31);if(/^[a-z]{3}$/i.test(p.get('class')))p.set('class',p.get('class').toUpperCase());$('status').textContent='Searching…';
-try{const rows=await fetch('/search?'+p).then(r=>r.json());if(s!==seq)return;$('rows').replaceChildren();$('status').textContent=rows.length?'Results '+(start+1)+'–'+(start+Math.min(30,rows.length)):'No matches. Check the spelling or reset filters.';$('prev').disabled=!start;$('next').disabled=rows.length<=30;
+try{const response=await fetch('/search?'+p),rows=await response.json();if(s!==seq)return;if(!response.ok){$('status').textContent=rows.error;return}$('rows').replaceChildren();$('status').textContent=rows.length?'Results '+(start+1)+'–'+(start+Math.min(30,rows.length)):'No matches. Check the spelling or reset filters.';$('prev').disabled=!start;$('next').disabled=rows.length<=30;
 for(const o of rows.slice(0,30)){let tr=add($('rows'),'tr','');tr.dataset.id=o.id;tr.onclick=()=>show(o.id);const first=add(tr,'td','');first.append(bodyMark(o));add(first,'button',o.name||o.designation);if(o.name&&o.name!==o.designation)add(first,'small',o.designation);
 for(const k of ['class','a_au','q_au','e','i_deg','arc_days','latest_obs'])add(tr,'td',fmt(o[k],6))}}
 catch{$('status').textContent='Search failed. Check the database and reload.'}}

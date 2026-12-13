@@ -1,6 +1,6 @@
 """Read-only CLI, local web app and shared search layer. Standard library only."""
 
-import argparse, json, sqlite3, re, webbrowser, math
+import argparse, inspect, json, sqlite3, re, traceback, webbrowser, math
 from contextlib import closing
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,13 +43,20 @@ def resolve(c, label):
         variants.add(label[2:])
     if label.isnumeric():
         variants.add(label.lstrip("0") or "0")
-    return sorted(
+    found = sorted(
         {
             r[0]
             for a in variants
             for r in c.execute("select id from aliases where alias=?", (a,))
         }
     )
+    if found:
+        return found
+    # "(136199) Eris" or "136199 Eris": a number and a name that must agree.
+    match = re.fullmatch(r"(\d+)\)?\s+(\S.*)", label)
+    if match:
+        return sorted(set(resolve(c, match[1])) & set(resolve(c, match[2])))
+    return []
 
 
 def _has_table(c, name):
@@ -207,91 +214,121 @@ def search(filters=None, order="id", limit=30, offset=0, label=""):
         ]
 
 
-def serve(open_browser=True):
-    from orbit_atlas.sky_match import sky_match
+class RequestError(Exception):
+    """A request the page should explain: an HTTP status and a message."""
 
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.headers.get("Host") not in (
-                f"127.0.0.1:{self.server.server_port}",
-                f"localhost:{self.server.server_port}",
-            ):
-                self.send_error(403)
-                return
-            u = urlsplit(self.path)
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def _need(q, *keys):
+    missing = [k for k in keys if not q.get(k)]
+    if missing:
+        raise RequestError(400, "Supply " + " and ".join(missing) + ".")
+
+
+def _api(path, q):
+    """The JSON for one /path?query request of the local web app."""
+    if path == "/search":
+        return search(
+            q, q.pop("order", "id"), q.pop("limit", 30), q.pop("offset", 0), q.pop("label", "")
+        )
+    if path == "/sky-match":
+        from orbit_atlas.sky_match import sky_match
+
+        # Check the fields first, so a TypeError raised inside sky_match is not
+        # reported as a mistake in the form.
+        try:
+            inspect.signature(sky_match).bind(**q)
+        except TypeError:
+            raise RequestError(
+                400, "Check the sky match fields and supply all required inputs."
+            ) from None
+        return sky_match(**q)
+    if path == "/predict":
+        from orbit_atlas.orbit_tools import predict_orbit
+
+        _need(q, "orbit", "utc")
+        return predict_orbit(q["orbit"], q["utc"], q.get("observatory", "500"))
+    if path == "/itf-path":
+        from orbit_atlas.orbit_tools import itf_path_search
+
+        _need(q, "orbit", "start", "end")
+        return itf_path_search(
+            q["orbit"], q["start"], q["end"],
+            q.get("radius_arcsec", 30), q.get("growth_arcsec_per_day", 0),
+            q.get("max_radius_arcsec", 1800), q.get("limit", 50),
+            q.get("include_inconsistent") in ("1", "true", "on"),
+        )
+    if path == "/object":
+        _need(q, "id")
+        records = lookup("id:" + str(int(q["id"])))["records"]
+        if not records:
+            raise RequestError(404, "No object has that id.")
+        return records[0]
+    if path == "/counts":
+        return json.loads((DATA / "counts.json").read_text())
+    raise RequestError(404, "Not found.")
+
+
+def _api_reply(path, q):
+    """(status, JSON bytes) for a request. Every failure becomes a JSON error,
+    so the page can show it instead of a dropped connection."""
+    try:
+        return 200, json.dumps(_api(path, q), allow_nan=False).encode()
+    except RequestError as exc:
+        status, message = exc.status, str(exc)
+    except ValueError as exc:
+        status, message = 400, str(exc) or "Check the request."
+    except ArithmeticError:
+        status, message = 400, "The orbit could not be computed. Check the elements and time."
+    except FileNotFoundError as exc:
+        # connect() raises this, with no file name, while the database is missing.
+        if exc.filename is None:
+            status, message = 503, str(exc)
+        else:
+            status, message = 500, f"Could not read {Path(exc.filename).name}. Restore the file."
+    except OSError as exc:
+        name = Path(exc.filename).name if exc.filename else "a local data file"
+        status, message = 500, f"Could not read {name}."
+    except sqlite3.Error as exc:
+        status, message = 500, f"The database could not be read: {exc}"
+    except Exception as exc:
+        traceback.print_exc()
+        status, message = 500, f"Internal error ({type(exc).__name__}). See the server output."
+    return status, json.dumps({"error": message}).encode()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.headers.get("Host") not in (
+            f"127.0.0.1:{self.server.server_port}",
+            f"localhost:{self.server.server_port}",
+        ):
+            self.send_error(403)
+            return
+        u = urlsplit(self.path)
+        if u.path == "/":
+            status, result, mime = 200, (WEB / "index.html").read_bytes(), "text/html"
+        elif u.path == "/orbit.svg":
+            status, result, mime = 200, (WEB / "orbit.svg").read_bytes(), "image/svg+xml"
+        else:
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
-            status = 200
-            try:
-                if u.path == "/":
-                    result = (WEB / "index.html").read_bytes()
-                    mime = "text/html"
-                elif u.path == "/orbit.svg":
-                    result = (WEB / "orbit.svg").read_bytes()
-                    mime = "image/svg+xml"
-                else:
-                    if u.path == "/search":
-                        data = search(
-                            q,
-                            q.pop("order", "id"),
-                            q.pop("limit", 30),
-                            q.pop("offset", 0),
-                            q.pop("label", ""),
-                        )
-                    elif u.path == "/sky-match":
-                        try:
-                            data = sky_match(**q)
-                        except TypeError:
-                            status = 400
-                            data = {"error": "Check the sky match fields and supply all required inputs."}
-                        except ValueError as exc:
-                            status = 400
-                            data = {"error": str(exc)}
-                        except OSError:
-                            status = 500
-                            data = {"error": "Could not read earth.bin. Restore the bundled Earth positions."}
-                    elif u.path in ("/predict", "/itf-path"):
-                        from orbit_atlas.orbit_tools import itf_path_search, predict_orbit
-                        try:
-                            if u.path == "/predict":
-                                data = predict_orbit(q["orbit"], q["utc"], q.get("observatory", "500"))
-                            else:
-                                data = itf_path_search(
-                                    q["orbit"], q["start"], q["end"],
-                                    q.get("radius_arcsec", 30), q.get("growth_arcsec_per_day", 0),
-                                    q.get("max_radius_arcsec", 1800), q.get("limit", 50),
-                                    q.get("include_inconsistent") in ("1", "true", "on"),
-                                )
-                        except KeyError:
-                            status = 400
-                            data = {"error": "Supply an orbit and the required dates or time."}
-                        except ValueError as exc:
-                            status = 400
-                            data = {"error": str(exc)}
-                        except OSError:
-                            status = 500
-                            data = {"error": "Could not read earth.bin or the ITF index."}
-                    elif u.path == "/object":
-                        data = lookup("id:" + str(int(q["id"])))["records"][0]
-                    elif u.path == "/counts":
-                        data = json.loads((DATA / "counts.json").read_text())
-                    else:
-                        self.send_error(404)
-                        return
-                    result = json.dumps(data, allow_nan=False).encode()
-                    mime = "application/json"
-            except (ValueError, KeyError, IndexError, OverflowError):
-                self.send_error(400)
-                return
-            self.send_response(status)
-            self.send_header("Content-Type", mime + "; charset=utf-8")
-            self.send_header("Content-Length", str(len(result)))
-            self.send_header(
-                "Content-Security-Policy",
-                "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
-            )
-            self.end_headers()
-            self.wfile.write(result)
+            status, result = _api_reply(u.path, q)
+            mime = "application/json"
+        self.send_response(status)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(result)))
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
+        )
+        self.end_headers()
+        self.wfile.write(result)
 
+
+def serve(open_browser=True):
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         url = "http://127.0.0.1:" + str(server.server_port) + "/"
         print(url, flush=True)
