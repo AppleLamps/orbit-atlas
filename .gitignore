@@ -6,16 +6,17 @@ __pycache__/
 venv/
 .pytest_cache/
 
-# Generated / large snapshot data files (large snapshot files tracked via Git LFS)
+# Large snapshot files are GitHub Release assets: python -m orbit_atlas.fetch downloads them
 *.sqlite
 *.sqlite3
 *.parquet
 *.jsonl
-!solar_system.sqlite
-!Solar-System.parquet
 !TNO.parquet
 !TNO.jsonl
 fresh-snapshot/
+release-assets/
+data/*.part
+data/*.unpacking
 refresh-*/
 .build-env/
 

@@ -16,6 +16,7 @@ from mcp.server.fastmcp import FastMCP
 from orbit_atlas.atlas import lookup, search, fields, DATA
 from orbit_atlas.sky_match import sky_match
 from orbit_atlas.orbit_tools import itf_path_search, predict_orbit
+from orbit_atlas.fetch import DB, missing_message, start_background_fetch
 import json
 
 mcp = FastMCP("Orbit Atlas")
@@ -29,6 +30,7 @@ def describe_catalog() -> dict:
     """Catalog coverage, field names, filter conventions and units. Call before searching."""
     return {
         "snapshot": json.loads((DATA / "counts.json").read_text()),
+        "database": "ready" if DB.exists() else missing_message(),
         "fields": fields,
         "sky_match": "Offline primary and MPC TNO predictions for X05/W84, and local ITF matching. Use J2000 degrees, UTC midpoints and a radius in arcseconds.",
         "orbit_tools": "predict_orbit gives the position of any orbit (catalog designation or JSON heliocentric elements) at a UTC time from X05, W84 or the geocenter. itf_path_search searches the local MPC Isolated Tracklet File along that orbit's path between two dates, with a radius that can grow outside the observed arc, and tests each tracklet's motion. sky_match accepts the same orbit input and reports it as supplied_orbit. Leads are not official linkages.",
@@ -62,4 +64,5 @@ def search_catalog(
 
 
 if __name__ == "__main__":
+    start_background_fetch()  # first run: download the database while the server starts
     mcp.run(transport="stdio")
