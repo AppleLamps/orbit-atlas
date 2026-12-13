@@ -6,8 +6,8 @@ Use this snapshot to answer questions about cataloged bodies. For a named object
 
 - **MCP:** run `orbit_atlas/ai_server.py` with a Python that has `mcp>=1.12,<2` installed. Tools: `describe_catalog`, `get_object`, `search_catalog`, `sky_match`, `predict_orbit`, `itf_path_search`. Call `describe_catalog` first.
 - **Python:** from the repository root, `from orbit_atlas.atlas import lookup, search`, `from orbit_atlas.sky_match import sky_match`, `from orbit_atlas.orbit_tools import predict_orbit, itf_path_search`.
-- **SQL:** open `data/solar_system.sqlite` read-only. The tables and views are described below.
-- **Files only:** `data/Solar-System.parquet` (all objects) and `data/TNO.parquet` (TNOs) carry the catalog view with aliases.
+- **SQL:** open `data/solar_system.sqlite` read-only. The tables and views are described below. If the file is missing, run `python -m orbit_atlas.fetch` from the repository root.
+- **Files only:** `data/Solar-System.parquet` (all objects; `python -m orbit_atlas.fetch --all` downloads it) and `data/TNO.parquet` (TNOs) carry the catalog view with aliases.
 
 ## What counts as an object
 

@@ -14,6 +14,10 @@ DB = DATA / "solar_system.sqlite"
 
 
 def connect():
+    if not DB.exists():
+        from orbit_atlas.fetch import missing_message
+
+        raise FileNotFoundError(missing_message())
     c = sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
     c.execute("pragma query_only=on")
@@ -286,6 +290,9 @@ def main(argv=None):
     parser.add_argument("--limit", type=int, default=30)
     parser.add_argument("--offset", type=int, default=0)
     a = parser.parse_args(argv)
+    from orbit_atlas.fetch import ensure_database, stderr_progress
+
+    ensure_database(progress=stderr_progress)
     if a.web:
         serve()
     elif a.name and not a.filters:

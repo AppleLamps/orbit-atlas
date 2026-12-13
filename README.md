@@ -26,15 +26,15 @@ Orbit Atlas packages the JPL Small-Body Database, the Minor Planet Center's orbi
 
 ## Quick start
 
-The database and the full Parquet export are stored with [Git LFS](https://git-lfs.com/). Install Git LFS once, then clone:
+Clone the repository (a few megabytes of code and docs), then download the database from the [latest release](https://github.com/AppleLamps/orbit-atlas/releases/latest):
 
 ```sh
-git lfs install
 git clone https://github.com/AppleLamps/orbit-atlas
 cd orbit-atlas
+python -m orbit_atlas.fetch
 ```
 
-The clone downloads about 1.4 GB. If `data/solar_system.sqlite` is a small text file afterwards, run `git lfs pull`. GitHub's **Download ZIP** button leaves out the LFS files, so use `git clone`.
+The fetch downloads a 496 MB compressed file once, checks its SHA-256 against `data/manifest.json`, and unpacks the 1.08 GB database into `data/`. It resumes if interrupted. The search page, command line and MCP server also start this download automatically the first time they run. GitHub's **Download ZIP** works too; run the same fetch inside the unzipped folder.
 
 Then choose how to use it:
 
@@ -88,7 +88,7 @@ The server exposes six read-only tools:
 | `predict_orbit` | Predicts where any catalog object, or any orbit you supply as JSON elements, appears in the sky at a given time and site. |
 | `itf_path_search` | Searches the MPC Isolated Tracklet File along an orbit's path between two dates for unlinked observations that fit its motion. |
 
-The server exposes no raw SQL or file access, and it never contacts the network.
+The server exposes no raw SQL or file access. Its only network use is the one-time database download: if the database is missing when the server starts, it fetches it in the background, and tool calls report the download's progress until it finishes.
 
 **Example requests an agent can answer with these tools:**
 
@@ -116,7 +116,7 @@ predict_orbit("Sedna", "2027-01-01T00:00:00Z", observatory="X05")
 
 For aggregate questions, an agent can query `data/solar_system.sqlite` directly with read-only SQL. Give it [AI-GUIDE.md](AI-GUIDE.md) as context: it documents every table, the units, the identifier rules and tested example queries.
 
-For hosted assistants that accept file uploads, upload `data/Solar-System.parquet` (all 1,603,717 objects, 41 columns with aliases) or the smaller `data/TNO.parquet` and `data/TNO.jsonl` (8,483 trans-Neptunian objects). The SQLite database also holds the alternate MPC solutions, moon reference frames, provenance and duplicate tables.
+For hosted assistants that accept file uploads, upload `data/Solar-System.parquet` (all 1,603,717 objects, 41 columns with aliases; download it with `python -m orbit_atlas.fetch --all`) or the smaller `data/TNO.parquet` and `data/TNO.jsonl` (8,483 trans-Neptunian objects, included in the repository). The SQLite database also holds the alternate MPC solutions, moon reference frames, provenance and duplicate tables.
 
 ### Guidance for agents
 
@@ -206,13 +206,15 @@ orbit-atlas/
 │   ├── orbit_tools.py      Predictions and path searches for any orbit
 │   ├── itf_index.py        Builds the MPC unlinked-tracklet index
 │   ├── itf_query.py        Searches that index
+│   ├── fetch.py            Downloads the database from the GitHub Release
 │   ├── duplicates.py       Possible-duplicate detection
 │   ├── export.py           JSON Lines and Parquet export
 │   ├── check.py            Release acceptance checks
 │   └── web/                Search page
 ├── data/
-│   ├── solar_system.sqlite Catalog database (Git LFS)
-│   ├── Solar-System.parquet Full catalog export (Git LFS)
+│   ├── manifest.json       Release download URLs and SHA-256 hashes
+│   ├── solar_system.sqlite Catalog database (downloaded by fetch)
+│   ├── Solar-System.parquet Full catalog export (optional download)
 │   ├── TNO.parquet, TNO.jsonl  TNO exports
 │   ├── counts.json         Snapshot counts
 │   └── earth.bin           Earth positions for sky predictions
@@ -245,11 +247,21 @@ python pipeline/build.py fresh-snapshot
 
 A rebuild needs about 6 GB of free space. A retry in the same work folder reuses completed downloads; if the upstream counts change mid-run, start in a new folder. Review `pipeline/identity.py` and `pipeline/enrich.py` for changes to dual-status and interstellar aliases before a refresh. To adopt a rebuild, close the search page, back up `data/solar_system.sqlite` and `data/counts.json`, copy the new pair into `data/`, and run `python -m orbit_atlas.check`.
 
-## Development
-
-Run the tests and release checks from the repository root:
+To publish a rebuilt snapshot, package it and attach the files to a new release, then commit the updated `data/manifest.json` and `data/counts.json`:
 
 ```sh
+python pipeline/package_release.py v1.1.0
+gh release create v1.1.0 release-assets/* --title "v1.1.0: <snapshot date>"
+```
+
+Each snapshot stays available under its own release tag, so earlier results remain reproducible.
+
+## Development
+
+Run the tests and release checks from the repository root after fetching the database:
+
+```sh
+python -m orbit_atlas.fetch
 python -m unittest discover tests
 python -m orbit_atlas.check
 ```
