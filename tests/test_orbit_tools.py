@@ -9,9 +9,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-import itf_index as itf
-import orbit_tools as ot
-import sky_match as sky
+from orbit_atlas import itf_index as itf
+from orbit_atlas import orbit_tools as ot
+from orbit_atlas import sky_match as sky
 
 UTC = "2026-06-01T03:00:00Z"
 ARROKOTH = (298.3647480121, -19.1402808003)
@@ -99,7 +99,7 @@ class PathSearchTests(unittest.TestCase):
             with gzip.open(gz, "wb") as f:
                 f.write(b"\n".join(rows))
             itf.build(gz, db, minimum=1, source_time="fixture")
-            with patch("itf_index.location", return_value=db):
+            with patch("orbit_atlas.itf_index.location", return_value=db):
                 r = ot.itf_path_search("486958", "2020-04-25", "2020-05-10", radius_arcsec=5)
                 self.assertEqual(r["status"], "searched")
                 self.assertEqual(sorted(l["tracklet"] for l in r["leads"]), ["good1", "good2"])
@@ -113,7 +113,7 @@ class PathSearchTests(unittest.TestCase):
                 self.assertEqual(none["leads"], [])
                 with self.assertRaises(ValueError):
                     ot.itf_path_search("486958", "2020-05-10", "2020-04-25")
-            with patch("itf_index.location", return_value=Path(root) / "missing.sqlite3"):
+            with patch("orbit_atlas.itf_index.location", return_value=Path(root) / "missing.sqlite3"):
                 self.assertEqual(ot.itf_path_search("486958", "2020-04-25", "2020-05-10")["status"],
                                  "not_installed")
 

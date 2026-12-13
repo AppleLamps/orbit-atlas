@@ -1,6 +1,13 @@
 # Orbit Atlas • Query guide for AI assistants
 
-Use this snapshot to answer questions about cataloged bodies. For a named object, call get_object or resolve the alias before using orbital data. For aggregate questions, use read-only SQLite on solar_system.sqlite. Return the designations, source, dates and units so the user can check the answer. Keep numeric results at sensible precision.
+Use this snapshot to answer questions about cataloged bodies. For a named object, call get_object or resolve the alias before using orbital data. For aggregate questions, use read-only SQLite on data/solar_system.sqlite. Return the designations, source, dates and units so the user can check the answer. Keep numeric results at sensible precision.
+
+## Connecting
+
+- **MCP:** run `orbit_atlas/ai_server.py` with a Python that has `mcp>=1.12,<2` installed. Tools: `describe_catalog`, `get_object`, `search_catalog`, `sky_match`, `predict_orbit`, `itf_path_search`. Call `describe_catalog` first.
+- **Python:** from the repository root, `from orbit_atlas.atlas import lookup, search`, `from orbit_atlas.sky_match import sky_match`, `from orbit_atlas.orbit_tools import predict_orbit, itf_path_search`.
+- **SQL:** open `data/solar_system.sqlite` read-only. The tables and views are described below.
+- **Files only:** `data/Solar-System.parquet` (all objects) and `data/TNO.parquet` (TNOs) carry the catalog view with aliases.
 
 ## What counts as an object
 
@@ -33,7 +40,7 @@ WHERE p.id < p.other_id ORDER BY p.tier, p.separation_arcsec;
 
 ## Sky Match
 
-Call `sky_match` via MCP or import it with `from sky_match import sky_match`. The local web server accepts the same named fields as query parameters on `GET /sky-match`. This simulated example uses two exposures of Arrokoth.
+Call `sky_match` via MCP or import it with `from orbit_atlas.sky_match import sky_match`. The local web server accepts the same named fields as query parameters on `GET /sky-match`. This simulated example uses two exposures of Arrokoth.
 
 ```json
 {

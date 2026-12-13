@@ -1,9 +1,21 @@
-"""Local read-only MCP tools over stdio. pip install 'mcp>=1.12,<2'"""
+"""Orbit Atlas MCP server: read-only catalog tools over stdio.
+
+Install the one dependency with  python -m pip install "mcp>=1.12,<2"
+Start it with  python -m orbit_atlas.ai_server  from the repository root,
+or point an MCP client at this file's absolute path.
+"""
+
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    # Started by file path, as MCP client configs do: make the package importable.
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mcp.server.fastmcp import FastMCP
-from atlas import lookup, search, fields, ROOT
-from sky_match import sky_match
-from orbit_tools import itf_path_search, predict_orbit
+from orbit_atlas.atlas import lookup, search, fields, DATA
+from orbit_atlas.sky_match import sky_match
+from orbit_atlas.orbit_tools import itf_path_search, predict_orbit
 import json
 
 mcp = FastMCP("Orbit Atlas")
@@ -16,7 +28,7 @@ mcp.tool()(itf_path_search)
 def describe_catalog() -> dict:
     """Catalog coverage, field names, filter conventions and units. Call before searching."""
     return {
-        "snapshot": json.loads((ROOT / "counts.json").read_text()),
+        "snapshot": json.loads((DATA / "counts.json").read_text()),
         "fields": fields,
         "sky_match": "Offline primary and MPC TNO predictions for X05/W84, and local ITF matching. Use J2000 degrees, UTC midpoints and a radius in arcseconds.",
         "orbit_tools": "predict_orbit gives the position of any orbit (catalog designation or JSON heliocentric elements) at a UTC time from X05, W84 or the geocenter. itf_path_search searches the local MPC Isolated Tracklet File along that orbit's path between two dates, with a radius that can grow outside the observed arc, and tests each tracklet's motion. sky_match accepts the same orbit input and reports it as supplied_orbit. Leads are not official linkages.",

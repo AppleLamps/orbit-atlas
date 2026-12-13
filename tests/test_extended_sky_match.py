@@ -6,9 +6,9 @@ import unittest
 from unittest.mock import patch
 from contextlib import closing
 
-import sky_match as sky
-import itf_index as itf
-from itf_query import search_itf
+from orbit_atlas import sky_match as sky
+from orbit_atlas import itf_index as itf
+from orbit_atlas.itf_query import search_itf
 
 
 def mpc(track, when, ra, dec, station="W84"):
@@ -31,7 +31,7 @@ class ExtendedSkyMatchTests(unittest.TestCase):
         row["ma_deg"]=(row["ma_deg"]+30)%360
         c.execute("INSERT INTO objects VALUES("+",".join("?" for _ in row)+")",list(row.values()))
         c.execute("INSERT INTO provenance (file,downloaded_utc) VALUES('fixture','2026-12-13')")
-        with patch('sky_match.connect',return_value=c), patch('itf_index.location',return_value=Path('__atlas_test_missing__')):
+        with patch('orbit_atlas.sky_match.connect',return_value=c), patch('orbit_atlas.itf_index.location',return_value=Path('__atlas_test_missing__')):
             result=sky.sky_match(298.3647480121,-19.1402808003,'2026-06-01T03:00:00Z','X05',1)
         self.assertEqual(result['total'],1)
         self.assertEqual(result['scanned'],1)
@@ -65,7 +65,7 @@ class ExtendedSkyMatchTests(unittest.TestCase):
             b=([212.427208333,-12.37505556],sky._time('2014-04-25T03:38:52.068Z'),'W84')
             d=([212.427,-12.374972222],sky._time('2014-04-25T03:43:32.014Z'),'W84')
             w='2014-04-27T03:11:04.416Z,W84,212.591333333,-12.43344444,18,0\n2014-04-26T03:11:04.416Z,W84,212.591333333,-12.43344444,-18,0'
-            with patch('itf_index.location',return_value=db):
+            with patch('orbit_atlas.itf_index.location',return_value=db):
                 result=search_itf([a,b,d],w,radius=4)
                 self.assertEqual(result['status'],'searched')
                 self.assertEqual([x['tracklet'] for x in result['matches']],['N063537'])

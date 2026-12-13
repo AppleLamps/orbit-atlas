@@ -16,6 +16,8 @@ venv/
 !TNO.parquet
 !TNO.jsonl
 fresh-snapshot/
+refresh-*/
+.build-env/
 
 # Local config, tool state, and test output
 itf-location.json

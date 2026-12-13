@@ -3,7 +3,7 @@
 import math
 import unittest
 
-import sky_match as sky
+from orbit_atlas import sky_match as sky
 
 UTC = "2026-06-01T03:00:00Z"
 

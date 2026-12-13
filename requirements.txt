@@ -1,0 +1,3 @@
+# The catalog, search page, command line and Python package use only the standard library.
+# The MCP server for AI agents needs this one package:
+mcp>=1.12,<2
