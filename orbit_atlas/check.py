@@ -2,11 +2,11 @@
 
 import json
 from contextlib import closing
-from atlas import ROOT, connect, search, record, resolve
+from orbit_atlas.atlas import DATA, connect, search, record, resolve
 
 
 def test():
-    summary = json.loads((ROOT / "counts.json").read_text())
+    summary = json.loads((DATA / "counts.json").read_text())
     with closing(connect()) as c:
 
         def scalar(q):

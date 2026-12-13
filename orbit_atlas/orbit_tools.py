@@ -1,9 +1,9 @@
 """Positions for any orbit, and a search of the local MPC Isolated Tracklet File (ITF)
 along an orbit's predicted path. Standard library only.
 
-  python orbit_tools.py predict "2025 NQ549" --utc 2027-08-01T04:00:00Z --observatory X05
-  python orbit_tools.py itf-path "2025 NQ549" --start 2020-01-01 --end 2026-12-13 --growth 1
-  python orbit_tools.py itf-path '{"epoch_jd":2460862.0,"a_au":98.87,...}' --start 2025-06-01 --end 2025-08-01
+  python -m orbit_atlas.orbit_tools predict "2025 NQ549" --utc 2027-08-01T04:00:00Z --observatory X05
+  python -m orbit_atlas.orbit_tools itf-path "2025 NQ549" --start 2020-01-01 --end 2026-12-13 --growth 1
+  python -m orbit_atlas.orbit_tools itf-path '{"epoch_jd":2460862.0,"a_au":98.87,...}' --start 2025-06-01 --end 2025-08-01
 
 An orbit is a catalog designation or name, or JSON elements: heliocentric J2000 ecliptic
 epoch_jd, a_au (or q_au), e (below 1), i_deg, node_deg, peri_deg, and ma_deg (or tp_jd).
@@ -21,12 +21,12 @@ from pathlib import Path
 import sqlite3
 import struct
 
-import itf_index as itf
-from atlas import connect, resolve
-from sky_match import (
+from orbit_atlas import itf_index as itf
+from orbit_atlas.atlas import connect, resolve
+from orbit_atlas.sky_match import (
     EARTH_RADIUS_AU, LEAPS, LIGHT_DAYS_AU, OBLIQUITY, SITES, _eccentric, _offset, _time,
 )
-from itf_query import _cells
+from orbit_atlas.itf_query import _cells
 
 GAUSS = 0.01720209895
 EARTH_RADIUS_ARCSEC_AU = 8.794  # horizontal parallax in arcsec at 1 au
@@ -132,7 +132,7 @@ def _earth(jd):
     """earth.bin interpolation as in sky_match, with the file read once."""
     global _EARTH
     if _EARTH is None:
-        _EARTH = Path(__file__).with_name("earth.bin").read_bytes()
+        _EARTH = (Path(__file__).resolve().parent.parent / "data" / "earth.bin").read_bytes()
     index = (jd - 2441305.5) / 3
     start = int(index) - 3
     block = _EARTH[24 * start: 24 * (start + 8)]

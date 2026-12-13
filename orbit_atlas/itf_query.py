@@ -6,7 +6,7 @@ import math
 import sqlite3
 from statistics import median
 
-import itf_index as itf
+from orbit_atlas import itf_index as itf
 
 DUP_SECONDS = 2
 DUP_ARCSEC = 2
@@ -45,7 +45,7 @@ def _near(db, t, station, pos, radius, seconds):
 
 
 def _distance(a, b):
-    from sky_match import _offset
+    from orbit_atlas.sky_match import _offset
     return math.hypot(*_offset(a, b))
 
 
@@ -80,7 +80,7 @@ def _advance(pos,east,north,hours):
 
 
 def _waypoints(value):
-    from sky_match import _position, _time
+    from orbit_atlas.sky_match import _position, _time
     if not value:
         return []
     if not isinstance(value,str) or len(value)>10_000:
@@ -103,7 +103,7 @@ def _waypoints(value):
 
 
 def _motion_agreement(family,rates,radius):
-    from sky_match import _offset
+    from orbit_atlas.sky_match import _offset
     if not rates or len(family)<2:
         return None
     f,l=family[0],family[-1]
@@ -118,7 +118,7 @@ def _motion_agreement(family,rates,radius):
 
 def _systematic_offsets(near, matches):
     """Report a same-site timing-convention clue only with two positions/motion."""
-    from sky_match import _offset
+    from orbit_atlas.sky_match import _offset
     groups = {}
     for row, pos, time_us, delay, sep in near:
         if row["line"] in matches or not row["tracklet"]:

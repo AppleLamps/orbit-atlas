@@ -1,2 +1,2 @@
-solar_system.sqlite filter=lfs diff=lfs merge=lfs -text
-Solar-System.parquet filter=lfs diff=lfs merge=lfs -text
+data/solar_system.sqlite filter=lfs diff=lfs merge=lfs -text
+data/Solar-System.parquet filter=lfs diff=lfs merge=lfs -text

@@ -1,7 +1,7 @@
 """Stream one catalog row per object including aliases to JSON Lines or Parquet."""
 
 import argparse, json
-from atlas import connect
+from orbit_atlas.atlas import connect
 from pathlib import Path
 
 

@@ -14,8 +14,10 @@ import sqlite3
 from tempfile import NamedTemporaryFile
 from urllib.request import Request, urlopen
 
-ROOT = Path(__file__).resolve().parent
-CONFIG = ROOT / "itf-location.json"
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+CONFIG = DATA / "itf-location.json"
+LEGACY_CONFIG = ROOT / "itf-location.json"
 URL = "https://minorplanetcenter.net/iau/ITF/itf.txt.gz"
 EPOCH = date(1970, 1, 1).toordinal()
 MICRODAY = 86_400_000_000
@@ -38,10 +40,11 @@ def location():
     override = os.environ.get("ORBIT_ATLAS_ITF")
     if override:
         return Path(override).expanduser().resolve()
-    if CONFIG.exists():
-        cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
+    config = CONFIG if CONFIG.exists() else LEGACY_CONFIG
+    if config.exists():
+        cfg = json.loads(config.read_text(encoding="utf-8"))
         return Path(cfg["sqlite"]).expanduser().resolve()
-    return ROOT / "itf.sqlite3"
+    return DATA / "itf.sqlite3"
 
 
 def utc_us(t):

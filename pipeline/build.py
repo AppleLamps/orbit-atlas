@@ -1,7 +1,9 @@
-"""Rebuild in a new work directory. Run from OrbitAtlas with python build.py WORKDIR."""
+"""Rebuild in a new work directory. Run from the repository root: python pipeline/build.py WORKDIR."""
 
 import datetime as dt, sqlite3 as sq, sys, os, json, hashlib, re, csv, time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import download, prepare, identity
 from bs4 import BeautifulSoup
 
@@ -151,7 +153,7 @@ def assemble():
     import enrich
 
     enrich.apply(c)
-    import duplicates
+    from orbit_atlas import duplicates
 
     log("Checking for possible duplicates")
     duplicate_counts = duplicates.apply(c, log)

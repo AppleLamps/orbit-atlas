@@ -6,8 +6,11 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
 
-ROOT = Path(__file__).resolve().parent
-DB = ROOT / "solar_system.sqlite"
+PACKAGE = Path(__file__).resolve().parent
+ROOT = PACKAGE.parent
+DATA = ROOT / "data"
+WEB = PACKAGE / "web"
+DB = DATA / "solar_system.sqlite"
 
 
 def connect():
@@ -177,7 +180,7 @@ def search(filters=None, order="id", limit=30, offset=0, label=""):
 
 
 def serve(open_browser=True):
-    from sky_match import sky_match
+    from orbit_atlas.sky_match import sky_match
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -192,10 +195,10 @@ def serve(open_browser=True):
             status = 200
             try:
                 if u.path == "/":
-                    result = (ROOT / "index.html").read_bytes()
+                    result = (WEB / "index.html").read_bytes()
                     mime = "text/html"
                 elif u.path == "/orbit.svg":
-                    result = (ROOT / "orbit.svg").read_bytes()
+                    result = (WEB / "orbit.svg").read_bytes()
                     mime = "image/svg+xml"
                 else:
                     if u.path == "/search":
@@ -219,7 +222,7 @@ def serve(open_browser=True):
                             status = 500
                             data = {"error": "Could not read earth.bin. Restore the bundled Earth positions."}
                     elif u.path in ("/predict", "/itf-path"):
-                        from orbit_tools import itf_path_search, predict_orbit
+                        from orbit_atlas.orbit_tools import itf_path_search, predict_orbit
                         try:
                             if u.path == "/predict":
                                 data = predict_orbit(q["orbit"], q["utc"], q.get("observatory", "500"))
@@ -242,7 +245,7 @@ def serve(open_browser=True):
                     elif u.path == "/object":
                         data = lookup("id:" + str(int(q["id"])))["records"][0]
                     elif u.path == "/counts":
-                        data = json.loads((ROOT / "counts.json").read_text())
+                        data = json.loads((DATA / "counts.json").read_text())
                     else:
                         self.send_error(404)
                         return
@@ -272,15 +275,17 @@ def serve(open_browser=True):
             pass
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="python -m orbit_atlas", description=__doc__
+    )
     parser.add_argument("name", nargs="?")
     parser.add_argument("--web", action="store_true")
     parser.add_argument("--filters", type=json.loads)
     parser.add_argument("--order", default="id")
     parser.add_argument("--limit", type=int, default=30)
     parser.add_argument("--offset", type=int, default=0)
-    a = parser.parse_args()
+    a = parser.parse_args(argv)
     if a.web:
         serve()
     elif a.name and not a.filters:
@@ -289,3 +294,7 @@ if __name__ == "__main__":
         print(
             json.dumps(search(a.filters, a.order, a.limit, a.offset, a.name), indent=2)
         )
+
+
+if __name__ == "__main__":
+    main()

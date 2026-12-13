@@ -1,131 +1,265 @@
 # Orbit Atlas
 
-A local, searchable solar system catalog for research and AI assistants. The December 12, 2026 (US Eastern) download is a snapshot. The source files were fetched December 13 UTC. Orbital epochs and last observation dates vary by body.
+**An offline catalog of 1.6 million solar system bodies, built for AI agents.**
 
-## Getting started
+Orbit Atlas packages the JPL Small-Body Database, the Minor Planet Center's orbit catalog, the planets and their moons into one local SQLite database. An AI agent connects to it through a read-only [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server and can look up any object, filter the catalog, predict sky positions and match telescope detections to known bodies, all without network access. People can use the same data through a local search page and a command line.
 
-1. Install [Git LFS](https://git-lfs.com/) once (`git lfs install`), then clone the repository: `git clone https://github.com/AppleLamps/orbit-atlas`. The prebuilt database (`solar_system.sqlite`, about 1.1 GB) and `Solar-System.parquet` (about 280 MB) arrive through Git LFS; no account is needed. If they are small text files after cloning, run `git lfs pull` in the folder. GitHub's **Download ZIP** button does not include the LFS files.
-2. On Windows with Python 3.10 or newer, double-click **Open-Atlas.cmd**. On macOS or Linux, run `python3 atlas.py --web` in this directory. The search page opens on your own computer. Keep the terminal open during use. Press Ctrl+C to stop.
-3. Search **2014 MU69** or **Ultima Thule**. Both return Arrokoth. Click its name to inspect the orbital elements and copy a JSON record. Try **Distant TNOs** to explore by perihelion.
+| | |
+|---|---|
+| **Objects** | 1,603,717 (1,599,147 minor planets, 4,093 comets, 460 moons, 8 planets, 5 dwarf planets, 3 interstellar objects, the Sun) |
+| **Lookup names** | 3,024,961 names, designations and aliases |
+| **Orbit solutions** | JPL SBDB primary orbits plus 1,599,111 independent MPC solutions |
+| **Snapshot** | Downloaded December 12, 2026 (US Eastern); source files fetched December 13 UTC |
+| **Runtime** | Python 3.10+, standard library only; the MCP server adds one package |
 
-The SQLite file also opens directly in SQLite tools. The browser, command line and JSON export use the Python standard library only. Search is exact for names and aliases. Numeric searches use minor-planet numbers. Names are not unique.
+## Contents
 
-## Sky Match
+- [Quick start](#quick-start)
+- [Connect an AI agent](#connect-an-ai-agent)
+- [Search page and command line](#search-page-and-command-line)
+- [Features](#features)
+- [Repository layout](#repository-layout)
+- [Data coverage and limits](#data-coverage-and-limits)
+- [Rebuild the catalog](#rebuild-the-catalog)
+- [Development](#development)
+- [Sources, license and citation](#sources-license-and-citation)
 
-Open **Sky Match** and choose **Load example** then **Find matches** for two simulated Arrokoth exposures. For your own search, enter astrometric J2000 RA and Dec in decimal degrees, a UTC exposure midpoint, Rubin (X05) or DECam (W84), and a radius in arcseconds. The supported years are 1972 through 2099. Select a candidate to inspect its catalog record.
+## Quick start
 
-Sky Match searches both the catalog's primary orbit and each available alternate MPC orbit for its TNOs. Each solution keeps its original epoch and elements. An object can match on the alternate even if the primary misses. Results show one row per object; expand **Compare solutions** for both positions, separations and epochs. For a pair, solutions within the radius at both exposures rank before first-exposure-only hits; then ranking combines the first separation and observed-versus-predicted displacement. Motion components are positive east and north in arcseconds per hour.
-
-These are approximate candidates. The two-body model propagates each orbit from its own epoch, iterates light time and accounts for the rotating observatory. It omits planetary perturbations. Predictions can drift substantially over years. Arcs of 30 days or less are flagged and unknown arcs remain unknown. Check important matches with [JPL Horizons](https://ssd.jpl.nasa.gov/horizons/) using the same site and time.
-
-Keep `earth.bin` beside `sky_match.py`. It contains heliocentric Earth vectors every three days, generated with [ERFA epv00](https://github.com/liberfa/erfa/blob/master/src/epv00.c). The optional `build_earth.py` generator uses NumPy and pyerfa 2.0.1.5. It pads both ends for interpolation, so ERFA can warn about samples just past 2099. The search uses [MPC site constants](https://ssp.imcce.fr/webservices/data/displayIAUObsCodes.php), UTC for Earth rotation and TT for orbital time, with the last known leap-second offset carried forward. Matching runs locally without fetching data.
-
-## MPC Unlinked File
-
-The public [MPC Isolated Tracklet File](https://docs.minorplanetcenter.net/mpc-ops-docs/identifications/#the-isolated-tracklet-file-itf) is a separate read-only SQLite data source at search time. Unlinked reports are never added to the catalog of known objects. Build or refresh locally:
-
-```powershell
-python itf_index.py --db 'D:\OrbitAtlasData\itf.sqlite3' --activate
-python itf_index.py --status
-python itf_index.py
-```
-
-Use any drive with at least 4 GB free. The first command saves the location in `itf-location.json`; the last refreshes the configured index. Use `--source path/to/itf.txt.gz` to reuse a downloaded copy. The importer builds a separate database, validates it, and replaces the active file only after success. It retains original observation lines, preserves unindexed formats separately, and records the source timestamp, SHA-256 and record counts. If Windows reports a sharing violation during refresh, close open Atlas requests and retry; the previous index is not replaced. Set `ORBIT_ATLAS_ITF` to override the location for one session.
-
-Sky Match distinguishes **probable same reported observation** (same station, within 2 seconds and 2 arcseconds), a **consistent timestamp-offset lead** (at least two matching positions with agreeing motion), and a **possible archival night** (a distinct predicted UTC date and consistent measured tracklet motion). A single position/time coincidence stays an unverified lead. The raw MPC lines are visible in the result details. An absent or unreadable local index is reported as **ITF not searched**. A blank result does not mean a tracklet was never reported or has not been linked since the snapshot.
-
-For an older-night search, expand **Search other nights in the MPC Unlinked File** and enter one `UTC,station,RA,Dec[,east_arcsec_h,north_arcsec_h]` row per predicted epoch. Sky Match checks the same station within 30 minutes if rates are supplied and 2 minutes otherwise, using the requested radius up to 900 arcseconds. Use a suitable external orbit or measured track to supply predictions. Atlas does not invent an orbit from a short tracklet, infer that a vanished tracklet was linked, or submit anything.
-
-## Any orbit: predictions and path searches
-
-`orbit_tools.py` works with any catalog object, not only TNOs, and with orbits you supply as JSON: heliocentric J2000 ecliptic `epoch_jd`, `a_au` (or `q_au`), `e` below 1, `i_deg`, `node_deg`, `peri_deg`, and `ma_deg` (or `tp_jd`). Add `"arc": ["first date", "last date"]` to tell the path search where the orbit is well constrained. Barycentric elements give slightly different positions; convert them to heliocentric first.
-
-- **Sky Match with your orbit.** Open **Compare with your own orbit** on the Sky Match page and enter a designation or JSON. The result shows that orbit's predicted position, separation and motion at your exposures, alongside the catalog matches.
-- **Search the MPC Unlinked File along an orbit.** Enter an orbit, a date range, a radius, and how fast the radius grows per day outside the orbit's observed arc. Each tracklet found on the path is tested against the predicted motion; tracklets moving the wrong way are left out. A lead is not a linkage; confirm it with a full orbit fit.
+The database and the full Parquet export are stored with [Git LFS](https://git-lfs.com/). Install Git LFS once, then clone:
 
 ```sh
-python orbit_tools.py predict "2025 NQ549" --utc 2027-08-01T04:00:00Z --observatory X05
-python orbit_tools.py itf-path "2025 NQ549" --start 2019-01-01 --end 2026-12-13 --radius 30 --growth 1
+git lfs install
+git clone https://github.com/AppleLamps/orbit-atlas
+cd orbit-atlas
 ```
 
-With only its one-opposition catalog orbit and a growth of 1 arcsec per day, the second command finds an unlinked Subaru (T09) tracklet of 2025 NQ549 from 2023-08-13 as its single motion-consistent lead. Predictions are two-body with light time, geocentric except at X05 and W84, so a single-opposition orbit drifts over years; the growth setting allows for that.
+The clone downloads about 1.4 GB. If `data/solar_system.sqlite` is a small text file afterwards, run `git lfs pull`. GitHub's **Download ZIP** button leaves out the LFS files, so use `git clone`.
 
-## Possible duplicates
+Then choose how to use it:
 
-JPL SBDB is the master list, so a body that JPL and MPC have not yet linked to an older designation appears as two records. `duplicates.py` looks for these and stores them in the `possible_duplicates` table. Nothing is merged or deleted. The object view and Sky Match show a note such as **May be the same object as 706 Hirundo**.
+- **AI agent:** follow [Connect an AI agent](#connect-an-ai-agent).
+- **Search page:** on Windows, double-click `Open-Atlas.cmd`. Elsewhere, run `python3 -m orbit_atlas --web`.
+- **Command line:** `python -m orbit_atlas Sedna`
 
-- **Position match.** A short-arc object (30 days or less, one opposition) has a similar orbit to another record, and at its own observation midpoint the two orbits place the body within 60 arcseconds of each other (heliocentric) at nearly the same distance. Brightness must agree within 1 magnitude. Tier A is under 10 arcseconds, where chance alignments are rare. Tier B is 10 to 60 arcseconds and includes some chance alignments. Fragments of one comet are skipped.
-- **MPC link.** The MPC extended file listed one designation as a secondary of another (the five rows in `conflicts`), or the MPC identifier service links them (a short hand-checked list in `duplicates.py`).
+## Connect an AI agent
 
-The `orbit_flags` table marks MPC extended-file orbits fitted with another object's observations under a link MPC later dropped. Sky Match ignores those solutions and lists them under `excluded_solutions`.
+Orbit Atlas gives agents three ways in. Use the MCP server when your agent supports MCP; use the Python package or SQLite when the agent runs its own code.
 
-The tables come with the database. To recompute them, close the search app and run `python -m pip install numpy` then `python duplicates.py` (about two minutes). `python duplicates.py --list --tier A` prints the closest pairs. Treat every pair as a candidate; check MPC or JPL before treating two records as one body.
+### 1. MCP server (recommended)
 
-## Ask an AI assistant
+Install the MCP package into the Python interpreter that will run the server:
 
-Give a code-capable assistant the SQLite database with AI-GUIDE.md or provide just the Parquet export. Ask it to run queries, include the object designations, and explain which orbit and date it used. The Parquet and JSON Lines formats include aliases and summary columns. The full SQLite edition adds the second set of orbital solutions, per-moon reference frames, provenance and conflicts.
+```sh
+python -m pip install -r requirements.txt
+```
 
-For a local MCP client with stdio support, install `python -m pip install "mcp>=1.12,<2"`. Point the client to that Python interpreter and the absolute path of ai_server.py. A typical configuration is below. Change both example paths for your installation.
+Then register the server with your MCP client, using absolute paths for your machine.
+
+**Claude Desktop** (`claude_desktop_config.json`):
 
 ```json
 {
   "mcpServers": {
     "orbit-atlas": {
-      "command": "C:/Python312/python.exe",
-      "args": ["C:/OrbitAtlas/ai_server.py"]
+      "command": "C:\\Python312\\python.exe",
+      "args": ["C:\\Users\\you\\orbit-atlas\\orbit_atlas\\ai_server.py"]
     }
   }
 }
 ```
 
-The tools describe_catalog, get_object, search_catalog and sky_match expose read-only data. No raw SQL or arbitrary file access is exposed. A hosted assistant needs its own connection or an uploaded export. This package does not configure a remote account.
-
-## Command line
-
-Run these commands from the extracted folder. The JSON example uses PowerShell 7.3+ or a Unix shell.
+**Claude Code:**
 
 ```sh
-python atlas.py Sedna
-python atlas.py "2014 MU69"
-python atlas.py --filters '{"class":"TNO","gt_q_au":50}' --order=-q_au --limit 15
-python check.py
-python export.py TNO-sample.jsonl --class TNO
-python export.py solar_system.jsonl
-python -m pip install pyarrow
-python export.py solar_system.parquet
+claude mcp add orbit-atlas -- python C:\Users\you\orbit-atlas\orbit_atlas\ai_server.py
 ```
 
-The full JSON Lines export is large. Select a class for smaller files. Each line is a single object. Export refuses to overwrite an existing file.
+Any other MCP client that launches stdio servers works the same way: run `orbit_atlas/ai_server.py` with a Python that has the `mcp` package installed. From the repository root, `python -m orbit_atlas.ai_server` starts the same server.
 
-## Contents and boundaries
+The server exposes six read-only tools:
 
-- JPL SBDB supplies the primary orbits and available physical parameters. The MPC extended minor-planet file supplies primary and secondary designations and a separate set of elements. SBDB covers the comet records. The full MPC historical comet archive, satellites of minor planets other than Pluto, individual measurements associated with cataloged objects are outside the main database. Unlinked observations are available in the optional separate ITF index described above.
-- The Sun provides the reference body. Horizons supplies one epoch of orbital elements for eight planets and an alternate for Pluto. JPL satellite tables supply mean elements for natural satellites of planets and Pluto. The Pluto entry is shared across sources. Positions over time are not precomputed.
-- The catalog joins official identifiers, never similarity of orbital elements or names. A secondary designation conflicting with another object's primary is excluded and logged. Display names that happen to coincide remain searchable under each object. Pluto has NAIF ID 999 and minor-planet number 134340. The nine dual-status asteroid/comet aliases come from the MPC list. Some common names are curated. Individual comet fragments may have separate records.
-- JPL table and MPC file coverage change over time. This snapshot has no automatic updater. A catalog nonmatch is not evidence of a discovery. For predicted positions and current orbit solutions, use Horizons and confirm the observing location and time.
+| Tool | What it does |
+|---|---|
+| `describe_catalog` | Returns coverage counts, field names, units and filter syntax. Agents should call it first. |
+| `get_object` | Resolves a name, designation, alias, `spk:` or `naif:` ID to full records, including alternate orbit solutions, aliases and possible duplicates. |
+| `search_catalog` | Filters the catalog by any numeric field, date or class (for example TNOs with perihelion beyond 50 AU), sorted and paged up to 100 rows per call. |
+| `sky_match` | Matches one or two telescope detections (RA, Dec, UTC, Rubin X05 or DECam W84) against every known TNO orbit, and checks the local MPC unlinked-tracklet index when installed. |
+| `predict_orbit` | Predicts where any catalog object, or any orbit you supply as JSON elements, appears in the sky at a given time and site. |
+| `itf_path_search` | Searches the MPC Isolated Tracklet File along an orbit's path between two dates for unlinked observations that fit its motion. |
 
-## Rebuild or refresh
+The server exposes no raw SQL or file access, and it never contacts the network.
 
-On Windows, Refresh.cmd creates a separate virtual environment, installs build dependencies, and downloads a fresh copy into a separate working folder. Alternatively, use Python 3.12 and curl on PATH.
+**Example requests an agent can answer with these tools:**
+
+- "Which trans-Neptunian objects have perihelia beyond 50 AU, and how well constrained are their orbits?"
+- "Is 2014 MU69 the same object as Arrokoth? Show both MPC and JPL orbits."
+- "I detected a moving source at RA 298.36475, Dec -19.14028 on 2026-06-01 03:00 UTC from Rubin. What known object could it be?"
+- "Where will 2025 NQ549 be on 2027-08-01 from Rubin, and are there unlinked MPC tracklets along its past path?"
+- "List short-arc TNOs that have not been observed since 2024."
+
+### 2. Python package
+
+Agents with code execution can import the same functions the MCP tools use. Run Python from the repository root:
+
+```python
+from orbit_atlas.atlas import lookup, search
+from orbit_atlas.sky_match import sky_match
+from orbit_atlas.orbit_tools import predict_orbit, itf_path_search
+
+lookup("Ultima Thule")["records"][0]["designation"]              # '486958'
+search({"class": "TNO", "gt_q_au": 50}, order="-q_au", limit=5)
+predict_orbit("Sedna", "2027-01-01T00:00:00Z", observatory="X05")
+```
+
+### 3. SQLite and Parquet files
+
+For aggregate questions, an agent can query `data/solar_system.sqlite` directly with read-only SQL. Give it [AI-GUIDE.md](AI-GUIDE.md) as context: it documents every table, the units, the identifier rules and tested example queries.
+
+For hosted assistants that accept file uploads, upload `data/Solar-System.parquet` (all 1,603,717 objects, 41 columns with aliases) or the smaller `data/TNO.parquet` and `data/TNO.jsonl` (8,483 trans-Neptunian objects). The SQLite database also holds the alternate MPC solutions, moon reference frames, provenance and duplicate tables.
+
+### Guidance for agents
+
+[AI-GUIDE.md](AI-GUIDE.md) is the reference for interpreting results correctly. The essentials:
+
+- The JPL SBDB orbit is the primary solution for each small body. MPC solutions sit alongside it and may include newer observations.
+- Lengths are in AU, angles in degrees, epochs in Julian dates (TDB).
+- Names can be shared. Resolve ambiguous lookups before using an orbit.
+- Sky Match, path searches and possible duplicates return candidates. Report them as leads and state the snapshot date.
+- The data is a snapshot. For current orbits and precise ephemerides, confirm with [JPL Horizons](https://ssd.jpl.nasa.gov/horizons/).
+
+[AGENTS.md](AGENTS.md) gives coding agents working on this repository its layout, conventions and test commands.
+
+## Search page and command line
+
+The search page runs on your own computer at a `127.0.0.1` address. Search **2014 MU69** or **Ultima Thule** to find Arrokoth, open a record to see its orbital elements and copy it as JSON, or try **Distant TNOs** to browse by perihelion. Keep the terminal open while you use it and press Ctrl+C to stop.
+
+Run the command line from the repository root:
 
 ```sh
-python -m pip install -r requirements-build.txt
-python build.py fresh-snapshot
+python -m orbit_atlas Sedna
+python -m orbit_atlas "2014 MU69"
+python -m orbit_atlas --filters '{"class":"TNO","gt_q_au":50}' --order=-q_au --limit 15
+python -m orbit_atlas.orbit_tools predict "2025 NQ549" --utc 2027-08-01T04:00:00Z --observatory X05
+python -m orbit_atlas.orbit_tools itf-path "2025 NQ549" --start 2019-01-01 --end 2026-12-13 --radius 30 --growth 1
+python -m orbit_atlas.duplicates --list --tier A
+python -m orbit_atlas.check
+python -m orbit_atlas.export TNO-sample.jsonl --class TNO
 ```
 
-Allow 6 GB of free space for downloads, temporary tables and the completed database. Use a new empty directory for new downloads. A retry in an existing work directory reuses complete files. If the upstream count changes mid-run, restart with a new directory. The builder checks pagination, counts and IDs. It keeps the fixed Horizons comparison epoch at JD 2461200.5. Review identity.py and enrich.py before a refresh for changes to dual status and interstellar aliases. Inspect the output before replacing a snapshot. To use a refresh, close the search app, back up the old pair, copy the new solar_system.sqlite and counts.json into this folder and rerun check.py.
+The `--filters` JSON quoting works in PowerShell 7.3+ and Unix shells. Export writes JSON Lines, or Parquet after `python -m pip install pyarrow`, and never overwrites an existing file.
 
-## Sources
+## Features
 
-- [NASA JPL SBDB Query API](https://ssd-api.jpl.nasa.gov/doc/sbdb_query.html)
-- [MPC extended minor planet elements and aliases](https://minorplanetcenter.net/Extended_Files/mpcorb_extended.json.gz)
-- [MPC dual-status objects](https://docs.minorplanetcenter.net/mpc-ops-docs/designations/dual-status-objects/)
-- [MPC identifier service](https://docs.minorplanetcenter.net/mpc-ops-docs/apis/query-identifier/)
-- [NASA JPL Horizons](https://ssd.jpl.nasa.gov/horizons/)
-- [JPL satellite elements](https://ssd.jpl.nasa.gov/sats/elem/)
+### Sky Match
 
-## License
+Sky Match identifies which known TNO a telescope detection could be. Enter astrometric J2000 RA and Dec in decimal degrees, the UTC exposure midpoint, Rubin (X05) or DECam (W84), and a search radius in arcseconds. A second exposure adds a motion check. On the search page, **Load example** fills in two simulated Arrokoth exposures.
 
-The code is released under the MIT License (see `LICENSE`). The catalog data in `solar_system.sqlite`, the Parquet and JSON Lines exports and `earth.bin` are derived from NASA JPL and Minor Planet Center products and remain subject to their sources' terms; the MIT License does not cover them.
+Each TNO is propagated from both its JPL orbit and its MPC orbit, so an object can match on either solution. With two exposures, objects inside the radius at both times rank first, then by a score combining position and motion mismatch. Motion is reported in arcseconds per hour, positive east and north.
 
-Cite the underlying JPL and Minor Planet Center data products for research. The provenance table stores the download timestamps and file hashes. This independent compilation is unaffiliated with those organizations.
+The model is two-body with light-time iteration and the observatory's position on the rotating Earth. It omits planetary perturbations, so predictions drift over years, and orbits with arcs of 30 days or less are flagged. Confirm important matches with JPL Horizons for the same site and time. Supported years are 1972 through 2099.
+
+Earth's position comes from `data/earth.bin`, heliocentric vectors every three days generated with [ERFA epv00](https://github.com/liberfa/erfa/blob/master/src/epv00.c) (`pipeline/build_earth.py` regenerates it). Site positions use [MPC observatory constants](https://ssp.imcce.fr/webservices/data/displayIAUObsCodes.php).
+
+### MPC unlinked tracklets
+
+The [MPC Isolated Tracklet File](https://docs.minorplanetcenter.net/mpc-ops-docs/identifications/#the-isolated-tracklet-file-itf) (ITF) lists observations that have not been linked to any known object. Orbit Atlas can index it into a separate local database and search it from Sky Match and the path search. It never adds these observations to the catalog.
+
+```powershell
+python -m orbit_atlas.itf_index --db 'D:\OrbitAtlasData\itf.sqlite3' --activate
+python -m orbit_atlas.itf_index --status
+python -m orbit_atlas.itf_index
+```
+
+The first command builds the index (about 4 GB of free space needed) and saves its location in `data/itf-location.json`. The second reports its status, and the third refreshes it. `--source path/to/itf.txt.gz` reuses a downloaded copy, and the `ORBIT_ATLAS_ITF` environment variable overrides the location for one session. A refresh builds and validates a new file before replacing the old one.
+
+Sky Match sorts ITF hits into a **probable same observation** (same station within 2 seconds and 2 arcseconds), a **timestamp-offset lead** (two or more matching positions with agreeing motion), and a **possible archival night** (a different date with consistent tracklet motion). A single coincidence stays an unverified lead. When the index is missing, results say **ITF not searched**.
+
+To search other nights from Sky Match, expand **Search other nights in the MPC Unlinked File** and enter one `UTC,station,RA,Dec[,east_arcsec_h,north_arcsec_h]` row per predicted position.
+
+### Any orbit
+
+`predict_orbit` and `itf_path_search` accept any catalog object or an orbit you supply as JSON: heliocentric J2000 ecliptic `epoch_jd`, `a_au` (or `q_au`), `e` below 1, `i_deg`, `node_deg`, `peri_deg` and `ma_deg` (or `tp_jd`). An optional `"arc": ["first date", "last date"]` marks where the orbit is well constrained. Convert barycentric elements to heliocentric first.
+
+- **Compare your orbit in Sky Match.** Open **Compare with your own orbit** and enter a designation or JSON. The result adds that orbit's predicted position, separation and motion beside the catalog matches.
+- **Search unlinked tracklets along an orbit.** Give an orbit, a date range, a radius and how fast the radius grows per day outside the observed arc. Every tracklet on the path is tested against the predicted motion, and tracklets moving the wrong way are dropped. Confirm any lead with a full orbit fit.
+
+For example, starting from its one-opposition catalog orbit with a growth of 1 arcsecond per day, the `itf-path` command above finds an unlinked Subaru (T09) tracklet of 2025 NQ549 from 2023-08-13 as its single motion-consistent lead.
+
+### Possible duplicates
+
+When JPL and MPC have not yet linked a new designation to an older one, the same body appears as two records. `orbit_atlas/duplicates.py` finds these pairs and stores them in the `possible_duplicates` table without merging anything. The search page and Sky Match show a note such as **May be the same object as 706 Hirundo**.
+
+- **Position match:** a short-arc object (30 days or less, one opposition) has an orbit similar to another record, the two orbits place the body within 60 arcseconds of each other at the short arc's observation midpoint, and the absolute magnitudes agree within 1. Tier A (under 10 arcseconds, 29 pairs) rarely occurs by chance. Tier B (10 to 60 arcseconds, 139 pairs) includes some chance alignments. Comet fragments are skipped.
+- **MPC link:** the MPC extended file lists one designation as a secondary of another (5 pairs), or the MPC identifier service links them (1 hand-checked pair).
+
+The `orbit_flags` table marks two MPC solutions fitted with another object's observations under a link MPC later dropped. Sky Match skips them and lists them under `excluded_solutions`. The tables ship with the database. To recompute them, install NumPy and run `python -m orbit_atlas.duplicates` (about two minutes). Check MPC or JPL before treating any pair as one body.
+
+## Repository layout
+
+```text
+orbit-atlas/
+├── orbit_atlas/            Python package (standard library only)
+│   ├── ai_server.py        MCP server for AI agents
+│   ├── atlas.py            Lookup, search, web server and CLI
+│   ├── sky_match.py        Detection matching against TNO orbits
+│   ├── orbit_tools.py      Predictions and path searches for any orbit
+│   ├── itf_index.py        Builds the MPC unlinked-tracklet index
+│   ├── itf_query.py        Searches that index
+│   ├── duplicates.py       Possible-duplicate detection
+│   ├── export.py           JSON Lines and Parquet export
+│   ├── check.py            Release acceptance checks
+│   └── web/                Search page
+├── data/
+│   ├── solar_system.sqlite Catalog database (Git LFS)
+│   ├── Solar-System.parquet Full catalog export (Git LFS)
+│   ├── TNO.parquet, TNO.jsonl  TNO exports
+│   ├── counts.json         Snapshot counts
+│   └── earth.bin           Earth positions for sky predictions
+├── pipeline/               Scripts that rebuild the catalog from JPL and MPC
+├── tests/                  Unit tests
+├── docs/RELEASE.md         Snapshot accounting and checks
+├── AI-GUIDE.md             Query guide for AI assistants
+├── AGENTS.md               Notes for coding agents working on this repository
+├── Open-Atlas.cmd          Windows launcher for the search page
+└── Refresh.cmd             Windows launcher for a full rebuild
+```
+
+## Data coverage and limits
+
+- **Sources.** JPL SBDB supplies the primary orbits and physical parameters, including all comet records. The MPC extended file supplies primary and secondary designations and a second set of elements. JPL Horizons supplies one epoch of elements for the eight planets and an alternate Pluto orbit, and the JPL satellite tables supply mean elements for the moons of the planets and Pluto. The Sun is the reference body.
+- **Identity.** Records are joined by official identifiers only. A secondary designation that conflicts with another object's primary is excluded and logged in the `conflicts` table. Shared display names stay searchable under each object. Pluto has NAIF ID 999 and minor-planet number 134340. The nine dual-status asteroid and comet aliases come from the MPC list.
+- **Outside the database.** The full MPC historical comet archive, satellites of minor planets other than Pluto, and individual observations of cataloged objects. Unlinked observations are available through the optional ITF index.
+- **Snapshot.** Orbits and coverage reflect the download date and are never updated automatically. A missing match does not establish a discovery. For current orbits and precise positions, use JPL Horizons with the correct observing site and time.
+
+See [docs/RELEASE.md](docs/RELEASE.md) for the row-by-row accounting of this snapshot.
+
+## Rebuild the catalog
+
+On Windows, `Refresh.cmd` creates a separate virtual environment, installs the build dependencies and builds a fresh snapshot in a new folder. Elsewhere, with Python 3.12 and curl on PATH:
+
+```sh
+python -m pip install -r pipeline/requirements-build.txt
+python pipeline/build.py fresh-snapshot
+```
+
+A rebuild needs about 6 GB of free space. A retry in the same work folder reuses completed downloads; if the upstream counts change mid-run, start in a new folder. Review `pipeline/identity.py` and `pipeline/enrich.py` for changes to dual-status and interstellar aliases before a refresh. To adopt a rebuild, close the search page, back up `data/solar_system.sqlite` and `data/counts.json`, copy the new pair into `data/`, and run `python -m orbit_atlas.check`.
+
+## Development
+
+Run the tests and release checks from the repository root:
+
+```sh
+python -m unittest discover tests
+python -m orbit_atlas.check
+```
+
+One test uses a real ITF index and skips when none is installed.
+
+## Sources, license and citation
+
+**Sources:** [JPL SBDB Query API](https://ssd-api.jpl.nasa.gov/doc/sbdb_query.html), [MPC extended minor planet elements](https://minorplanetcenter.net/Extended_Files/mpcorb_extended.json.gz), [MPC dual-status objects](https://docs.minorplanetcenter.net/mpc-ops-docs/designations/dual-status-objects/), [MPC identifier service](https://docs.minorplanetcenter.net/mpc-ops-docs/apis/query-identifier/), [JPL Horizons](https://ssd.jpl.nasa.gov/horizons/) and [JPL satellite elements](https://ssd.jpl.nasa.gov/sats/elem/). The `provenance` table records each file's download time, SHA-256 and source URL.
+
+**License:** The code is released under the [MIT License](LICENSE). The catalog data in `data/` derives from NASA JPL and Minor Planet Center products and remains subject to their terms; the MIT License covers the code only.
+
+**Citation:** For research use, cite the underlying JPL and Minor Planet Center data products. Orbit Atlas is an independent compilation and is unaffiliated with either organization.

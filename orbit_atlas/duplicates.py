@@ -4,9 +4,9 @@ JPL SBDB is the master list, so an object that JPL has not yet linked to an
 older designation appears as two records. This module looks for such pairs
 and records them without merging or deleting anything.
 
-  python duplicates.py                 add or refresh the tables in solar_system.sqlite
-  python duplicates.py --list          print the stored pairs
-  python duplicates.py --list --tier A print only the closest position matches
+  python -m orbit_atlas.duplicates                 add or refresh the tables in data/solar_system.sqlite
+  python -m orbit_atlas.duplicates --list          print the stored pairs
+  python -m orbit_atlas.duplicates --list --tier A print only the closest position matches
 
 Tables written:
   possible_duplicates  one row per direction of each candidate pair
@@ -24,7 +24,7 @@ try:
 except ImportError:  # only the position scan needs NumPy
     np = None
 
-ROOT = Path(__file__).resolve().parent
+DATA = Path(__file__).resolve().parent.parent / "data"
 K = 0.01720209895  # Gaussian gravitational constant, radians per day at 1 AU
 SHORT_ARC_DAYS = 30
 MAX_SEP_ARCSEC = 60.0
@@ -312,7 +312,7 @@ def summary(c):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--db", default=str(ROOT / "solar_system.sqlite"))
+    parser.add_argument("--db", default=str(DATA / "solar_system.sqlite"))
     parser.add_argument("--list", action="store_true", help="print stored pairs and exit")
     parser.add_argument("--tier", help="with --list, only this tier (A, B or MPC)")
     a = parser.parse_args()

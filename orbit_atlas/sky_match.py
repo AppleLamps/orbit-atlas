@@ -10,7 +10,9 @@ from pathlib import Path
 import re
 import struct
 
-from atlas import _has_table, connect, duplicates_for
+from orbit_atlas.atlas import _has_table, connect, duplicates_for
+
+EARTH_BIN = Path(__file__).resolve().parent.parent / "data" / "earth.bin"
 
 # MPC east longitude (degrees), rho cos(phi'), rho sin(phi') in Earth radii.
 SITES = {"X05": (289.25058, 0.864981, -0.500958),
@@ -39,10 +41,10 @@ def _time(value):
 
 
 def _earth(jd):
-    """Eight-point Lagrange interpolation of ERFA epv00 samples (build_earth.py)."""
+    """Eight-point Lagrange interpolation of ERFA epv00 samples (pipeline/build_earth.py)."""
     index = (jd - 2441305.5) / 3
     start = int(index) - 3
-    with Path(__file__).with_name("earth.bin").open("rb") as f:
+    with EARTH_BIN.open("rb") as f:
         f.seek(24 * start)
         block = f.read(8 * 24)
     if len(block) != 8 * 24:
@@ -216,7 +218,7 @@ def sky_match(
     predicted at the exposures and reported as supplied_orbit.
     A missing or unmatched prediction is not evidence of discovery.
     """
-    from itf_query import search_itf
+    from orbit_atlas.itf_query import search_itf
 
     first = _position(ra_deg, dec_deg)
     t = _time(utc)
@@ -297,7 +299,7 @@ def sky_match(
     tracklets = search_itf(anchors, itf_waypoints, radius)
     supplied = None
     if orbit:
-        from orbit_tools import compare_orbit
+        from orbit_atlas.orbit_tools import compare_orbit
         supplied = compare_orbit(orbit, first, t, code, radius, second, t2)
     return {
         "snapshot_utc": snapshot, "observatory": code, "class": "TNO",

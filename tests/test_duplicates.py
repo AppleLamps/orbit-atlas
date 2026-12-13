@@ -4,9 +4,9 @@ import sqlite3
 import unittest
 from contextlib import closing
 
-import duplicates
-import sky_match as sky
-from atlas import connect, record, resolve
+from orbit_atlas import duplicates
+from orbit_atlas import sky_match as sky
+from orbit_atlas.atlas import connect, record, resolve
 
 
 class StoredDuplicateTests(unittest.TestCase):
