@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Generated / large snapshot data files (hosted via GitHub Releases or built locally)
+*.sqlite
+*.sqlite3
+*.parquet
+*.jsonl
+fresh-snapshot/
+
+# Local config, tool state, and test output
+itf-location.json
+output/
+.codex-state.md
+.DS_Store
+Thumbs.db

@@ -1,0 +1,231 @@
+"""Read-only CLI, local web app and shared search layer. Standard library only."""
+
+import argparse, json, sqlite3, re, webbrowser, math
+from contextlib import closing
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit, parse_qs
+
+ROOT = Path(__file__).resolve().parent
+DB = ROOT / "solar_system.sqlite"
+
+
+def connect():
+    c = sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)
+    c.row_factory = sqlite3.Row
+    c.execute("pragma query_only=on")
+    c.execute("pragma trusted_schema=off")
+    return c
+
+
+def resolve(c, label):
+    label = " ".join(str(label).strip().strip("()").split())
+    if not label:
+        return []
+    if re.fullmatch(r"(spk|id):-?\d+", label, re.I):
+        row = c.execute(
+            "select id from objects where id=?", (int(label.split(":")[1]),)
+        ).fetchone()
+        if row and (label.lower().startswith("id:") or row[0] >= 1000000):
+            return [row[0]]
+    variants = {label}
+    match = re.fullmatch(r"(\d{4}|[A-Z]\d{3})([a-zA-Z]{1,2}\d*(?:-[a-zA-Z]+)?)", label)
+    if match:
+        variants.add(" ".join(match.groups()))
+    if label.upper().startswith("A/"):
+        variants.add(label[2:])
+    if label.isnumeric():
+        variants.add(label.lstrip("0") or "0")
+    return sorted(
+        {
+            r[0]
+            for a in variants
+            for r in c.execute("select id from aliases where alias=?", (a,))
+        }
+    )
+
+
+def record(c, i):
+    r = c.execute("select * from catalog where id=?", (i,)).fetchone()
+    if not r:
+        return None
+    out = dict(r)
+    out["aliases"] = [
+        x[0]
+        for x in c.execute("select alias from aliases where id=? order by alias", (i,))
+    ]
+    m = c.execute("select * from mpc_orbits where id=?", (i,)).fetchone()
+    if m:
+        out["mpc_orbit"] = dict(m)
+    extra = []
+    for t in c.execute(
+        "select * from other_orbits where id=? order by epoch_jd desc", (i,)
+    ):
+        v = dict(t)
+        v["details"] = json.loads(v.pop("details_json"))
+        extra.append(v)
+    if extra:
+        out["additional_orbits"] = extra
+    return out
+
+
+def lookup(name):
+    with closing(connect()) as c:
+        ids = resolve(c, name)
+        return {"matches": len(ids), "records": [record(c, i) for i in ids[:20]]}
+
+
+fields = "id designation name kind class source a_au e q_au aphelion_au i_deg h_mag diameter_km arc_days n_obs first_obs last_obs latest_obs condition_code period_days sigma_a_au sigma_q_au n_oppositions neo pha earth_moid_au".split()
+numeric = set(
+    "a_au e q_au aphelion_au i_deg h_mag diameter_km arc_days n_obs period_days sigma_a_au sigma_q_au n_oppositions earth_moid_au".split()
+)
+
+
+def search(filters=None, order="id", limit=30, offset=0, label=""):
+    """Numeric comparisons support min_, max_, gt_, lt_. Bare keys require equality."""
+    with closing(connect()) as c:
+        cond = []
+        args = []
+        if label:
+            ids = resolve(c, label)
+            if not ids:
+                return []
+            cond += ["id in (" + ",".join("?" for i in ids) + ")"]
+            args += ids
+        for key, v in (filters or {}).items():
+            if v is None or v == "":
+                continue
+            op = "="
+            for prefix, o in [
+                ("min_", ">="),
+                ("max_", "<="),
+                ("gt_", ">"),
+                ("lt_", "<"),
+            ]:
+                if key.startswith(prefix):
+                    op = o
+                    key = key[len(prefix) :]
+                    break
+            if key not in fields:
+                raise ValueError("Unknown field " + key)
+            if key in numeric:
+                v = float(v)
+                if not math.isfinite(v):
+                    raise ValueError("Enter a finite number")
+            cond.append(key + op + "?")
+            args.append(v)
+        column = order.removeprefix("-")
+        if column not in fields:
+            raise ValueError("Unknown sort field")
+        order_by = (
+            column + (" desc" if order.startswith("-") else " asc") + " nulls last,id"
+        )
+        sql = (
+            "select "
+            + ",".join(fields)
+            + " from catalog "
+            + ("where " + " and ".join(cond) if cond else "")
+            + " order by "
+            + order_by
+            + " limit ? offset ?"
+        )
+        return [
+            dict(r)
+            for r in c.execute(
+                sql, args + [min(500, max(1, int(limit))), max(0, int(offset))]
+            )
+        ]
+
+
+def serve(open_browser=True):
+    from sky_match import sky_match
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.headers.get("Host") not in (
+                f"127.0.0.1:{self.server.server_port}",
+                f"localhost:{self.server.server_port}",
+            ):
+                self.send_error(403)
+                return
+            u = urlsplit(self.path)
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            status = 200
+            try:
+                if u.path == "/":
+                    result = (ROOT / "index.html").read_bytes()
+                    mime = "text/html"
+                elif u.path == "/orbit.svg":
+                    result = (ROOT / "orbit.svg").read_bytes()
+                    mime = "image/svg+xml"
+                else:
+                    if u.path == "/search":
+                        data = search(
+                            q,
+                            q.pop("order", "id"),
+                            q.pop("limit", 30),
+                            q.pop("offset", 0),
+                            q.pop("label", ""),
+                        )
+                    elif u.path == "/sky-match":
+                        try:
+                            data = sky_match(**q)
+                        except TypeError:
+                            status = 400
+                            data = {"error": "Check the sky match fields and supply all required inputs."}
+                        except ValueError as exc:
+                            status = 400
+                            data = {"error": str(exc)}
+                        except OSError:
+                            status = 500
+                            data = {"error": "Could not read earth.bin. Restore the bundled Earth positions."}
+                    elif u.path == "/object":
+                        data = lookup("id:" + str(int(q["id"])))["records"][0]
+                    elif u.path == "/counts":
+                        data = json.loads((ROOT / "counts.json").read_text())
+                    else:
+                        self.send_error(404)
+                        return
+                    result = json.dumps(data, allow_nan=False).encode()
+                    mime = "application/json"
+            except (ValueError, KeyError, IndexError, OverflowError):
+                self.send_error(400)
+                return
+            self.send_response(status)
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(result)))
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
+            )
+            self.end_headers()
+            self.wfile.write(result)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        url = "http://127.0.0.1:" + str(server.server_port) + "/"
+        print(url, flush=True)
+        if open_browser:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("name", nargs="?")
+    parser.add_argument("--web", action="store_true")
+    parser.add_argument("--filters", type=json.loads)
+    parser.add_argument("--order", default="id")
+    parser.add_argument("--limit", type=int, default=30)
+    parser.add_argument("--offset", type=int, default=0)
+    a = parser.parse_args()
+    if a.web:
+        serve()
+    elif a.name and not a.filters:
+        print(json.dumps(lookup(a.name), indent=2))
+    else:
+        print(
+            json.dumps(search(a.filters, a.order, a.limit, a.offset, a.name), indent=2)
+        )

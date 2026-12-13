@@ -1,0 +1,23 @@
+{
+  "objects": 1603717,
+  "aliases": 3024961,
+  "mpc_orbits": 1599111,
+  "other_orbits": 470,
+  "conflicts": 5,
+  "by_kind": {
+    "comet": 4093,
+    "dwarf planet": 5,
+    "interstellar": 3,
+    "minor planet": 1599147,
+    "moon": 460,
+    "planet": 8,
+    "star": 1
+  },
+  "by_source": {
+    "Horizons": 9,
+    "JPL satellites": 460,
+    "SBDB": 1603248
+  },
+  "matched": 1599111,
+  "sbdb_rows": 1603248
+}

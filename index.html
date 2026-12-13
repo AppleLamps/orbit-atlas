@@ -1,0 +1,395 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orbit Atlas • Solar system catalog</title>
+<link rel="icon" href="/orbit.svg" type="image/svg+xml">
+<style>
+:root{--paper:#f6f5ee;--white:#fffefa;--ink:#182e2a;--green:#105747;--muted:#55645e;--line:#d6dbd2;--pale:#e9eee6;--rust:#a34822;--serif:Georgia,'Times New Roman',serif;--mono:'Cascadia Mono',Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 'Segoe UI',system-ui,sans-serif}
+main,.bar{width:min(91%,1240px);margin:auto}
+header{background:var(--white);border-bottom:1px solid #c1c9be}
+.bar,.brand,.spread,.flex,nav,nav button,.sort,.local,.accent,.quiet{display:flex;align-items:center}
+.bar{gap:clamp(30px,6vw,98px)}
+.brand{gap:10px;font:600 25px var(--serif);letter-spacing:-1px;color:#123f34;white-space:nowrap}
+.brand img{width:41px;height:41px}
+nav{gap:28px}
+nav button{height:74px;gap:9px;color:var(--muted);border:none;border-radius:0;border-bottom:3px solid transparent;background:none;margin:0 0 -1px;padding:3px 3px 0;font-size:15px}
+nav button[aria-pressed=true]{color:var(--green);border-color:currentColor}
+nav button:hover,.quiet:hover,td button:hover{color:var(--green);background:none}
+nav button:hover,td button:hover{text-decoration:underline;text-underline-offset:4px}
+.icon{height:18px;width:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.local{gap:12px;margin-left:auto;font-size:13px;color:var(--muted)}
+.local strong{display:flex;align-items:center;gap:8px;font-weight:600;color:var(--green)}
+.local strong:before{content:"";width:7px;height:7px;border-radius:50%;background:#368065}
+#count{border-left:1px solid var(--line);padding-left:12px;font-variant-numeric:tabular-nums}
+main{position:relative;padding-bottom:36px}
+.plate{position:absolute;right:0;top:0;height:176px;width:42%;pointer-events:none;color:#1c4d3e}
+.intro{min-height:176px;display:flex;flex-direction:column;justify-content:center;width:60%;padding:22px 0}
+h1,h2{font:normal clamp(40px,4.7vw,64px)/1.08 var(--serif);letter-spacing:-.045em;margin:0}
+h2{font-size:38px;margin:12px 0}
+p{margin:10px 0 0;color:var(--muted);font-size:16px}
+small,footer{font-size:13px;color:var(--muted)}
+.spread,.flex{gap:12px;flex-wrap:wrap}
+.spread{justify-content:space-between}
+button,input,select{color:inherit;font:inherit;border-radius:6px;padding:10px 13px;border:1px solid #bdc7bc;background:var(--white)}
+button{cursor:pointer;font-size:14px;font-weight:600;transition:background .15s,border-color .15s}
+button:hover,tr[data-id]:hover,tr:focus-within{background:#edf3ec}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus,select:focus,summary:focus-visible{outline:2px solid #257966;outline-offset:2px}
+.accent{background:var(--green);border-color:var(--green);color:white;gap:10px;justify-content:center;padding:11px 23px;font-size:15px}
+.accent:hover{background:#0c4437}
+.quiet{background:none;border-color:transparent;gap:6px;color:var(--muted);padding-inline:8px}
+.quiet:hover{text-decoration:underline;text-underline-offset:3px}
+form{background:var(--white);border:1px solid #c9d0c5;border-radius:10px;padding:24px;box-shadow:0 2px 3px #263f2f06}
+label{display:grid;min-width:0;gap:7px;font-weight:600;color:#374b43;font-size:13px}
+input,select{font-size:14px;font-weight:400;background:#fff;min-width:0;width:100%;height:43px;color:var(--ink)}
+input::placeholder{color:#6c7873}
+.query{position:relative;flex:1}
+.query .icon{position:absolute;top:14px;left:16px;width:21px;height:21px;color:var(--green)}
+.query input{height:48px;font:16px 'Segoe UI',system-ui,sans-serif;padding-left:48px}
+.filters,.exposure{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px}
+.filters{margin-top:19px}
+.exposure{grid-template-columns:1fr 1fr 1.6fr 1.25fr 1fr}
+#presets{gap:9px;margin:18px 0 30px}
+#presets small{font-weight:600;margin-right:4px}
+#presets button{background:transparent;font-weight:500;font-size:13px;color:#214e42;padding:5px 12px;border-radius:5px;border-color:#c2cec1}
+#presets button:hover,#presets button[aria-pressed=true]{border-color:var(--green);background:#deebe1}
+.sort{font-size:13px;gap:10px;color:var(--muted)}
+#order{width:auto;background:transparent;height:36px;padding:5px 9px;border-color:#c9d0c5}
+#status,#skyStatus{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
+.scroll{overflow:auto;border-radius:8px;border:1px solid #c9d0c5;margin:12px 0 16px;background:var(--white)}
+table{border-spacing:0;width:100%;text-align:right;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{padding:12px 16px;white-space:nowrap}
+th{background:var(--pale);font-weight:600;color:#41564b;font-size:13px;border-bottom:1px solid #c9d0c5}
+tbody tr+tr td{border-top:1px solid #e4e6dd}
+td:not(:first-child){font-family:var(--mono);font-size:14px}
+tr[data-id]{cursor:pointer}
+td:first-child,th:first-child{text-align:left}
+td button{border:0;padding:0;background:none;color:var(--green);font-weight:600;font-size:15px}
+td small{margin-left:6px;font-size:12px}
+#rows td:first-child>*{vertical-align:middle}
+.body-mark{width:23px;height:23px;margin-right:10px}
+#skyForm .flex{margin-top:20px;padding-top:18px;border-top:1px solid var(--line)}
+#skyForm{margin-bottom:22px}
+.compare{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--green);cursor:pointer;margin:20px 0}
+.compare input{width:17px;height:17px;accent-color:var(--green);margin:0}
+#skyRows small{margin:2px 0 0;display:block}
+.itf-waypoints{margin:16px 0}.itf-waypoints summary,.itf-panel summary{cursor:pointer;font-weight:600}
+.itf-waypoints textarea{width:100%;max-width:72ch;margin-top:6px;padding:8px;border:1px solid var(--line);background:var(--white);color:inherit;border-radius:6px;font:inherit}
+.itf-panel{margin:22px 0;padding:12px 0;border-top:1px solid var(--line)}.itf-panel details{padding:8px 0}
+.itf-panel ul{padding-left:20px}.itf-panel code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+#skyRows td{padding:12px}
+.caution{color:var(--rust);font-weight:600}
+#skyNotes:not(:empty){display:block;margin:6px 0 16px}
+.note{display:flex;gap:10px;align-items:flex-start;max-width:90ch;line-height:1.6}
+.note svg{margin-top:2px}
+dialog{width:min(680px,96%);background:var(--white);border:1px solid #a2b5a9;border-radius:12px;color:inherit;padding:26px;box-shadow:0 20px 80px #15221c30}
+dialog::backdrop{background:#12271fb0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 var(--mono);background:var(--paper);padding:16px}
+summary{cursor:pointer;color:var(--green);margin:20px 0;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.grid>div{background:var(--paper);padding:14px}
+.grid b{display:block;font:16px var(--mono);word-break:break-word;margin-top:4px}
+#alias{overflow-wrap:anywhere;margin-bottom:24px}
+footer{border-top:1px solid #c9d0c5;margin-top:36px;padding-top:20px;font-size:12px}
+@media(max-width:960px){
+  .bar{gap:30px}#count{display:none}.filters,.exposure{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .midpoint,.filters label:last-child{grid-column:1/-1}
+  .plate{width:36%}.intro{width:65%}
+}
+@media(max-width:740px){
+  main,.bar{width:92%}.bar{flex-wrap:wrap;gap:0;padding-top:14px}.brand{font-size:23px}.brand img{width:32px;height:32px}
+  nav{order:3;width:100%;margin-top:5px;gap:24px}nav button{height:48px;font-size:14px}
+  .intro{min-height:0;padding:26px 0 20px;width:100%}h1{font-size:clamp(30px,7vw,40px)}p{font-size:14px;margin-top:7px}
+  .plate{width:28%;height:75px;right:-1%;top:4px}
+  form,dialog{padding:16px}.flex,.filters,.exposure{gap:10px}.filters{margin-top:14px;row-gap:14px}
+  .grid{grid-template-columns:1fr 1fr}.query{flex-basis:100%}.query input{font-size:15px;padding-left:38px}.query .icon{left:11px;width:18px}
+  input,select{padding:8px;font-size:14px}label{font-size:12px}.accent{padding:10px 16px}
+  #presets{margin-bottom:22px;gap:7px}#presets button{padding:5px 9px}#presets small{display:none}
+  .sort{font-size:0;gap:0}#order{max-width:46vw;font-size:13px}
+  #skyForm .flex{gap:6px}#skyForm .flex button{padding:10px;font-size:13px}
+  #skyForm .quiet .icon{display:none}
+  th,td{padding:11px 12px}.body-mark{width:18px;height:18px;margin-right:6px}
+  #catalog tr>:first-child{position:sticky;left:0;box-shadow:1px 0 var(--line)}
+  #rows td:first-child{background:var(--white);min-width:132px}
+  #rows td:first-child button{max-width:34vw;white-space:normal;overflow-wrap:anywhere;text-align:left}
+  #rows td:first-child small{display:none}
+  #skyResults table,#skyRows{display:block}#skyResults thead{position:absolute;clip-path:inset(100%);width:1px;overflow:hidden}
+  #skyRows tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  #skyRows td{display:block;text-align:left;border:0;white-space:normal;overflow-wrap:anywhere}
+  #skyRows td:first-child{grid-column:1/-1;background:var(--pale)}#skyRows td:first-child small{display:inline;margin-left:8px}
+  #skyRows td:not(:first-child)::before{content:attr(data-label);display:block;color:var(--muted);font:12px 'Segoe UI',sans-serif}
+}
+@media(max-width:550px){.plate{width:24%;height:64px;top:10px}.plate .tracks{display:none}}
+@media(max-width:370px){.plate{display:none}}
+[hidden]{display:none!important}
+</style>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+  <path id="find" d="M17 17l5 5M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0"/>
+  <path id="target" d="M12 1v5m0 12v5M1 12h5m12 0h5m-3 0a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 11v2"/>
+  <path id="reset" d="M4 10a8.3 8.3 0 1 1 .6 6M4 4v6h6"/>
+  <path id="glint" d="M0-8Q.6-.6 6 0Q.6.6 0 8Q-.6.6-6 0Q-.6-.6 0-8Z"/>
+  <pattern id="hatch" width="2.4" height="2.4" patternUnits="userSpaceOnUse" patternTransform="rotate(32)"><path stroke="#183f34" stroke-width=".95" d="M0 0V3"/></pattern>
+  <pattern id="fine" width="3" height="3" patternUnits="userSpaceOnUse"><path stroke="#204b3f" stroke-width="1.2" d="M0 0H3"/></pattern>
+  <clipPath id="globe"><circle r="50"/></clipPath>
+  <radialGradient id="shade" cx=".25" cy=".25" r=".79"><stop stop-color="#faf6e4"/><stop offset=".62" stop-color="#d4d6b9"/><stop offset="1" stop-color="#527766"/></radialGradient>
+  <g id="saturn" transform="rotate(-19)" stroke="currentColor">
+    <ellipse rx="108" ry="18" fill="none" stroke-width=".8"/>
+    <ellipse rx="94" ry="14.7" fill="none" stroke-width="5" opacity=".7"/>
+    <ellipse rx="102" ry="16.7" fill="none" stroke-width="1.5"/>
+    <ellipse rx="81" ry="12.5" fill="none" stroke-width=".9"/>
+    <circle r="50" fill="url(#shade)" stroke-width="1.4"/>
+    <g clip-path="url(#globe)" fill="none">
+      <path d="M-45-37Q-3-26 45-37M-49-30Q-1-18 52-31M-53-22Q-4-10 52-22M-52-18Q-10-6 52-18M-51-4Q4 9 52-4M-51 25Q-2 40 51 25M-48 34Q0 47 48 34" stroke-width="2" opacity=".6"/>
+      <path d="M-45-40Q0-29 45-40M-49-28Q-1-16 52-29M-48-24Q0-12 52-24M-52-14Q0-1 52-14M-51 0Q3 13 51 0M-51 29Q0 44 51 29" stroke-width=".8"/>
+      <circle r="51" fill="url(#fine)" opacity=".52"/>
+      <path d="M6-57C47-44 35 52-37 36Q3 82 57 33L60-50Z" fill="url(#hatch)" stroke="none"/>
+      <path d="M23-48C60-10 23 55-24 42Q24 80 57 15L55-46Z" fill="currentColor" opacity=".65" stroke="none"/>
+      <path d="M-55 14Q0 30 56 14" stroke-width="5" opacity=".55"/>
+    </g>
+    <path fill="#f6f5ee" d="M-108 0a108 18 0 0 0 216 0h-27a81 12.5 0 0 1-162 0Z"/>
+    <path fill="none" d="M-103 0a103 16.8 0 0 0 206 0M-99 0a99 16.1 0 0 0 198 0" stroke-width="1.25"/>
+    <path fill="none" d="M-93 0a93 14.5 0 0 0 186 0" stroke-width="2.2"/>
+  </g>
+</defs>
+</svg>
+<header><div class="bar">
+  <div class="brand"><img src="/orbit.svg" alt="">Orbit Atlas</div>
+  <nav aria-label="Search mode">
+    <button aria-pressed="true" aria-controls="catalog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM3 9h18M3 14h18M9 9v11"/></svg>Catalog</button>
+    <button aria-pressed="false" aria-controls="sky"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#target"/></svg>Sky Match</button>
+  </nav>
+  <div class="local"><strong>Offline</strong><span id="count">Local catalog</span></div>
+</div></header>
+<main>
+<svg class="plate" aria-hidden="true" viewBox="0 0 480 176" fill="currentColor">
+  <g class="tracks">
+    <g stroke="currentColor" fill="none" stroke-width=".8" opacity=".58">
+      <path d="M12 128Q155 15 458 61M63 152C288 48 428 105 468 130" stroke-dasharray="3 5"/>
+      <path d="M26 154C141 77 241 47 466 19M99 30C190 86 330 147 461 147"/>
+      <circle cx="277" cy="87" r="73" stroke-dasharray="1 4"/>
+      <path d="M265 10h24m-24 154h24M277 5v10m0 144v10"/>
+    </g>
+    <circle cx="136" cy="97" r="14" fill="var(--paper)" stroke="currentColor"/>
+    <circle cx="136" cy="97" r="14" fill="url(#hatch)"/>
+    <path d="M139 83.4a14 14 0 0 1-9 26q18-4 9-26" />
+    <circle cx="403" cy="29" r="5" fill="#ad5229"/><circle cx="57" cy="134" r="3"/>
+    <use href="#glint" transform="translate(95 64) scale(1.15)"/><use href="#glint" x="384" y="103"/>
+    <use href="#glint" x="164" y="27"/><use href="#glint" transform="translate(435 76) scale(.65)"/>
+    <path d="M30 82h2m148 63h2m176-120h2m-238 32h2m196 82h2m-247-13h2m332-15h2m36-70h2m-238 4h2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+  </g>
+  <use href="#saturn" x="277" y="87"/>
+</svg>
+<section id="catalog">
+<div class="intro"><h1>Solar system catalog</h1><p>Search by name, designation or orbital elements.</p></div>
+<form id="form"><div class="flex">
+<label class="query"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#find"/></svg><input aria-label="Object identifier" name="label" placeholder="Try Sedna, 2014 MU69 or 95P" autocomplete="off"></label>
+<button class="accent">Search <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></button>
+<button type="button" class="quiet" id="clear"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#reset"/></svg>Reset</button></div>
+<div class="filters">
+<label>Object type<select name="kind"><option value="">All objects</option><option>planet</option><option>dwarf planet</option><option>moon</option><option>minor planet</option><option>comet</option><option>interstellar</option><option>star</option></select></label>
+<label>Orbit class or parent<input name="class" placeholder="TNO, MBA, Jupiter"></label>
+<label>Min perihelion (AU)<input type="number" name="min_q_au" step="any" min="0" placeholder="Any distance"></label>
+<label>Max arc (days)<input type="number" name="max_arc_days" step="any" min="0" placeholder="Any duration"></label>
+<label>Last seen before<input type="date" name="lt_latest_obs"></label></div></form>
+<div id="presets" class="flex"><small>Explore</small></div>
+<div class="spread"><span id="status" role="status"></span><label class="sort">Sort by<select id="order" aria-label="Sort"><option value="id">Catalog ID</option><option value="-q_au">Largest perihelion</option><option value="arc_days">Shortest arc</option><option value="-a_au">Largest semimajor axis</option><option value="h_mag">Lowest H</option><option value="-e">Highest eccentricity</option></select></label></div>
+<div class="scroll"><table><thead><tr><th>Object</th><th>Class / parent</th><th>a (AU)</th><th>q (AU)</th><th>e</th><th>i (°)</th><th>Arc (days)</th><th>Last seen</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="spread"><small>Arc uses the primary orbit. Last seen uses the later of the JPL and MPC dates.</small><div class="flex"><button id="prev">Previous</button><button id="next">Next</button></div></div>
+</section>
+<section id="sky" hidden>
+<div class="intro"><h1>Sky Match</h1>
+<p>Find trans-Neptunian objects near an exposure.<br>Use astrometric J2000 coordinates in decimal degrees.</p></div>
+<form id="skyForm">
+<div class="exposure">
+<label>RA (°)<input name="ra_deg" type="number" step="any" min="0" max="360" placeholder="0 to &lt;360" required></label>
+<label>Dec (°)<input name="dec_deg" type="number" step="any" min="-90" max="90" placeholder="−90 to +90" required></label>
+<label class="midpoint">Exposure midpoint (UTC)<input name="utc" placeholder="YYYY-MM-DDThh:mm:ssZ" required></label>
+<label>Observatory<select name="observatory"><option value="X05">X05 · Rubin</option><option value="W84">W84 · DECam</option></select></label>
+<label>Radius (arcsec)<input name="radius_arcsec" type="number" step="any" min="0" max="648000" value="60" required></label>
+</div>
+<details class="itf-waypoints">
+<summary>Search other nights in the MPC Unlinked File</summary>
+<p>Enter a predicted position for each date and station, one per line. Supply east and north motion in arcseconds per hour to test whether a tracklet moves as predicted.</p>
+<label>Predicted waypoints (CSV)<textarea name="itf_waypoints" rows="3" maxlength="10000" placeholder="UTC,station,RA,Dec[,east,north]"></textarea></label>
+</details>
+<label class="compare"><input id="compare" type="checkbox" aria-controls="second">Compare motion with a second exposure at this site</label>
+<div id="second" class="exposure" hidden>
+<label>Second RA (°)<input name="ra2_deg" type="number" step="any" min="0" max="360" required disabled></label>
+<label>Second Dec (°)<input name="dec2_deg" type="number" step="any" min="-90" max="90" required disabled></label>
+<label class="midpoint">Second midpoint (UTC)<input name="utc2" placeholder="YYYY-MM-DDThh:mm:ssZ" required disabled></label>
+</div>
+<div class="flex"><button class="accent" id="match"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#target"/></svg>Find matches</button><button type="button" id="sample">Load example</button><button class="quiet" type="reset"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#reset"/></svg>Reset</button></div>
+</form>
+<div id="skyStatus" role="status"></div><small id="skyNotes"></small>
+<div class="scroll" id="skyResults" hidden><table><thead><tr>
+<th>Object</th><th>Predicted RA (°)</th><th>Predicted Dec (°)</th><th>Separation (″)</th>
+<th>East / North (″/h)</th><th id="motionError">Motion error (″/h)</th><th>Orbit source</th><th>Arc (days)</th>
+</tr></thead><tbody id="skyRows"></tbody></table></div>
+<section class="itf-panel" aria-labelledby="itf-heading" hidden id="itfPanel">
+<h2 id="itf-heading">MPC Unlinked File</h2>
+<p id="itfStatus" role="status"></p>
+<div id="itfRows"></div>
+</section>
+<small class="note"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>These two-body predictions include observatory parallax and light travel. They can drift over time, especially for arcs of 30 days or less. A missing match cannot establish discovery.</small>
+</section>
+<footer>NASA / JPL Solar System Dynamics &nbsp; · &nbsp; Minor Planet Center &nbsp; · &nbsp; Moon orbits are relative to their parent. Missing values appear as dashes. Orbital elements refer to the listed epoch.</footer>
+<dialog id="detail"><div class="spread"><small id="meta"></small><button onclick="detail.close()">Close</button></div><h2 id="title"></h2><p id="alias"></p><div class="grid" id="metrics"></div><details><summary>All fields and source solutions</summary><pre id="json"></pre></details><button class="accent" id="copy">Copy JSON</button></dialog></main>
+<script>
+const $=id=>document.getElementById(id),f=$('form'),fmt=(n,k=5)=>n==null?'—':typeof n==='number'?Number(n.toPrecision(k)).toLocaleString('en-US',{maximumSignificantDigits:k}):n;
+let off=0,seq=0;
+fetch('/counts').then(r=>r.json()).then(x=>{
+  $('count').textContent=x.objects.toLocaleString('en-US')+' objects';
+  $('count').title=x.aliases.toLocaleString('en-US')+' lookup entries';
+});
+function bodyMark(o){
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('class','body-mark');svg.setAttribute('aria-hidden','true');
+  svg.setAttribute('viewBox','0 0 24 24');
+  const colors={star:'#df9436',moon:'#b0b8ae',planet:'#85aba4','dwarf planet':'#ceac83'};
+  const planets={199:'#b8aaa0',299:'#e0ab5e',399:'#5c9ab2',499:'#cf7955',599:'#d3a175',799:'#8bc5c0',899:'#6090b7'};
+  svg.style.color=planets[o.id]||colors[o.kind]||'#b6a68e';
+  svg.innerHTML='<circle cx="12" cy="12" r="9" fill="currentColor"/><circle cx="12" cy="12" r="9" fill="url(#hatch)" opacity=".55"/><path fill="#163a33" opacity=".48" d="M13 3a9 9 0 0 1-5 17Q20 16 13 3"/>';
+  if(o.kind==='star')svg.innerHTML='<circle cx="12" cy="12" r="7.5" fill="currentColor"/><circle cx="12" cy="12" r="10.5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-dasharray="1.1 2.2"/>';
+  if(o.name==='Saturn')svg.innerHTML='<use href="#saturn" transform="translate(12 12) scale(.12)" color="#285548"/>';
+  return svg;
+}
+function add(parent,tag,text){let el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
+async function show(id){const o=await fetch('/object?id='+id).then(r=>r.json());$('meta').textContent=o.kind.toUpperCase()+'  /  '+o.source+'  /  '+o.id;$('title').textContent=o.name||o.designation;$('alias').textContent=o.aliases.join('  ·  ');$('metrics').replaceChildren();
+for(const [k,key] of Object.entries({'Semimajor axis (AU)':'a_au','Perihelion (AU)':'q_au','Inclination (°)':'i_deg','Eccentricity':'e','Period (days)':'period_days','H (mag)':'h_mag','JPL / primary obs.':'n_obs','MPC observations':'mpc_n','Last seen':'latest_obs'})){
+let el=add($('metrics'),'div','');add(el,'small',k);add(el,'b',fmt(key==='mpc_n'?o.mpc_orbit?.n_obs:o[key],7))}
+$('json').textContent=JSON.stringify(o,null,2);$('copy').textContent='Copy JSON';document.querySelector('details').open=false;$('detail').showModal()}
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('json').textContent);$('copy').textContent='Copied'}catch{document.querySelector('details').open=true;$('copy').textContent='Select and copy text above'}};
+async function run(start=0){off=start;let s=++seq;let p=new URLSearchParams(new FormData(f));p.set('order',$('order').value);p.set('offset',off);p.set('limit',31);if(/^[a-z]{3}$/i.test(p.get('class')))p.set('class',p.get('class').toUpperCase());$('status').textContent='Searching…';
+try{const rows=await fetch('/search?'+p).then(r=>r.json());if(s!==seq)return;$('rows').replaceChildren();$('status').textContent=rows.length?'Results '+(start+1)+'–'+(start+Math.min(30,rows.length)):'No matches. Check the spelling or reset filters.';$('prev').disabled=!start;$('next').disabled=rows.length<=30;
+for(const o of rows.slice(0,30)){let tr=add($('rows'),'tr','');tr.dataset.id=o.id;tr.onclick=()=>show(o.id);const first=add(tr,'td','');first.append(bodyMark(o));add(first,'button',o.name||o.designation);if(o.name&&o.name!==o.designation)add(first,'small',o.designation);
+for(const k of ['class','a_au','q_au','e','i_deg','arc_days','latest_obs'])add(tr,'td',fmt(o[k],6))}}
+catch{$('status').textContent='Search failed. Check the database and reload.'}}
+function selectPreset(active){
+  for(const button of $('presets').querySelectorAll('button'))button.setAttribute('aria-pressed',String(button===active));
+}
+function preset(values,order='id',active){
+  f.reset();selectPreset(active);
+  for(const [k,v] of Object.entries(values))f.elements[k].value=v;
+  $('order').value=order;run()
+}
+for(const [title,v,order] of [['Planets',{kind:'planet'}],['Dwarf planets',{kind:'dwarf planet'}],['Distant TNOs',{class:'TNO',min_q_au:45},'-q_au'],['TNOs with short arcs',{class:'TNO',max_arc_days:30},'arc_days'],['Interstellar',{kind:'interstellar'}],['Moons of Saturn',{kind:'moon',class:'Saturn'}]]){
+  const button=add($('presets'),'button',title);
+  button.onclick=()=>button.getAttribute('aria-pressed')==='true'?preset({}):preset(v,order,button);
+}
+f.oninput=()=>selectPreset(null);
+f.onsubmit=e=>{e.preventDefault();run()};$('clear').onclick=()=>preset({});$('order').onchange=()=>run();$('prev').onclick=()=>run(Math.max(0,off-30));$('next').onclick=()=>run(off+30);run()
+const modes=document.querySelectorAll('nav button'),skyForm=$('skyForm');
+for(const button of modes)button.onclick=()=>{
+  for(const mode of modes){
+    mode.setAttribute('aria-pressed',String(mode===button));
+    $(mode.getAttribute('aria-controls')).hidden=mode!==button;
+  }
+};
+function toggleSecond(){
+  const enabled=$('compare').checked;
+  $('second').hidden=!enabled;
+  for(const input of $('second').querySelectorAll('input'))input.disabled=!enabled;
+}
+$('compare').onchange=toggleSecond;
+let skySeq=0;
+function clearSky(){
+  skySeq++;$('match').disabled=false;$('skyResults').hidden=true;
+  $('skyRows').replaceChildren();$('skyStatus').textContent='';$('skyNotes').textContent='';
+  $('itfPanel').hidden=true;$('itfRows').replaceChildren();$('itfStatus').textContent='';
+}
+skyForm.oninput=clearSky;
+skyForm.onreset=()=>{clearSky();queueMicrotask(toggleSecond)};
+$('sample').onclick=()=>{
+  skyForm.reset();$('compare').checked=true;toggleSecond();
+  const sample={ra_deg:298.36475,dec_deg:-19.14028,utc:'2026-06-01T03:00:00Z',
+    ra2_deg:298.36422,dec2_deg:-19.14036,utc2:'2026-06-01T04:00:00Z'};
+  for(const [key,value] of Object.entries(sample))skyForm.elements[key].value=value;
+  $('skyStatus').textContent='Simulated Arrokoth exposures, one hour apart.';
+};
+function motionText(m){return m.east_arcsec_h.toFixed(3)+' / '+m.north_arcsec_h.toFixed(3)}
+function renderItf(data){
+  if(!data)return;
+  $('itfPanel').hidden=false;
+  const status=$('itfStatus'),rows=$('itfRows');
+  if(data.status!=='searched'){status.textContent=data.message;return}
+  const when=data.snapshot.source_modified||data.snapshot.indexed_utc;
+  status.textContent=String(data.match_count)+' probable repeat'+(data.match_count===1?'':'s')+
+    ' · '+data.timing_offset_lead_count+' timing-offset lead'+(data.timing_offset_lead_count===1?'':'s')+
+    ' · '+data.archival_lead_count+' archival lead'+(data.archival_lead_count===1?'':'s')+
+    ' · '+data.waypoints_searched+' waypoints searched · Snapshot '+when+'. '+data.message;
+  function details(label,points){
+    const group=add(rows,'details','');add(group,'summary',label);
+    const ul=add(group,'ul','');
+    for(const p of points){
+      const li=add(ul,'li',p.utc+' · '+p.station+' · '+p.ra_deg.toFixed(6)+'°, '+p.dec_deg.toFixed(6)+'°'+
+        (p.matches_input?' · matches an input':''));
+      add(li,'code',p.mpc80);
+    }
+  }
+  for(const g of data.tracklets){
+    details('Probable same reported observation · '+(g.tracklet||'unnamed tracklet')+' · '+g.station+
+      ' · '+g.matches_to_inputs+' matched of '+g.measurement_count,g.measurements);
+  }
+  for(const g of data.timing_offset_leads){
+    details('Same motion, timestamp shift · '+g.tracklet+' · '+g.station+
+      ' · '+g.match_count+' observations · '+g.median_time_offset_s.toFixed(2)+' s (verify timing)',g.measurements);
+  }
+  for(const g of data.archival_leads){
+    const label=g.status==='possible_additional_night'?'Possible additional night':
+      g.status==='possible_additional_measurement'?'Possible additional measurement':'Position/time lead · motion not verified';
+    details(label+' · '+(g.tracklet||'unnamed tracklet')+' · '+g.utc+' · '+g.separation_arcsec.toFixed(2)+'″',g.measurements);
+  }
+}
+
+function displayMatches(data){
+  const paired=!!data.observed_motion;
+  const count=data.total===1?'1 catalog orbit candidate':data.total?data.matches.length+' of '+data.total+' catalog orbit candidates':'No catalog orbit match in this radius';
+  renderItf(data.itf);
+  $('skyStatus').textContent=count+' · '+data.observatory+' · '+data.scanned.toLocaleString('en-US')+' TNOs · '+data.solutions_scanned.toLocaleString('en-US')+' orbit solutions · Snapshot '+data.snapshot_utc+' UTC'+(data.skipped?' · '+data.skipped+' skipped':'');
+  $('skyNotes').textContent=paired?'Observed east / north motion '+motionText(data.observed_motion)+' ″/h. Each row shows the first exposure above the second. Ranked by first separation and motion agreement.':'Ranked by separation. Motion is estimated over one hour centered on the midpoint.';
+  $('motionError').hidden=!paired;
+  const headers=[...$('skyResults').querySelectorAll('th')].filter(th=>!th.hidden);
+  for(const o of data.matches){
+    const tr=add($('skyRows'),'tr','');tr.dataset.id=o.id;tr.onclick=()=>show(o.id);
+    const obj=add(tr,'td','');add(obj,'button',o.name||o.designation);
+    if(o.name)add(obj,'small',o.designation);
+    for(const [first,second,digits] of [['ra_deg','ra2_deg',6],['dec_deg','dec2_deg',6],['separation_arcsec','separation2_arcsec',2]]){
+      const cell=add(tr,'td',o[first].toFixed(digits));
+      if(paired)add(cell,'small',o[second].toFixed(digits));
+    }
+    add(tr,'td',motionText(o.motion));
+    if(paired)add(tr,'td',o.motion_error_arcsec_h.toFixed(3));
+    const source=add(tr,'td',[o.source,o.solution].filter(Boolean).join(' '));
+    add(source,'small',o.orbit_origin||'');
+    if(o.status==='first_exposure_only')add(obj,'small','Outside radius at second exposure').className='caution';
+    if(o.orbit_predictions.length>1){
+      const detail=add(source,'details','');
+      detail.onclick=e=>e.stopPropagation();
+      add(detail,'summary','Compare '+o.orbit_predictions.length+' solutions');
+      for(const p of o.orbit_predictions){
+        const residual=p.separation_arcsec.toFixed(2)+'″'+(paired?' / '+p.separation2_arcsec.toFixed(2)+'″':'');
+        const coords=p.ra_deg.toFixed(6)+'°, '+p.dec_deg.toFixed(6)+'°'+(paired?' → '+p.ra2_deg.toFixed(6)+'°, '+p.dec2_deg.toFixed(6)+'°':'');
+        add(detail,'small',p.source+' · JD '+p.epoch_jd+' · '+residual+
+          (p.within_first_radius?'':' · outside first radius')+' · '+coords);
+      }
+    }
+    add(tr,'td',o.arc_days==null?'Unknown':fmt(o.arc_days));
+    if(o.short_arc)add(obj,'small','Short arc').className='caution';
+    for(const cell of tr.cells)cell.dataset.label=headers[cell.cellIndex].textContent;
+  }
+  $('skyResults').hidden=!data.matches.length;
+}
+skyForm.onsubmit=async e=>{
+  e.preventDefault();clearSky();const seq=skySeq;
+  $('match').disabled=true;$('skyStatus').textContent='Calculating positions…';
+  const params=new URLSearchParams(new FormData(skyForm));
+  try{
+    const response=await fetch('/sky-match?'+params),data=await response.json();
+    if(seq!==skySeq)return;
+    if(!response.ok){$('skyStatus').textContent=data.error;return}
+    displayMatches(data);
+  }catch{if(seq===skySeq)$('skyStatus').textContent='Sky Match failed. Check the local server and catalog.'}
+  finally{if(seq===skySeq)$('match').disabled=false}
+};
+</script></html>
