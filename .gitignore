@@ -23,3 +23,10 @@ output/
 .codex-state.md
 .DS_Store
 Thumbs.db
+
+# Personal research output and local backups (not part of the release)
+_backup_*/
+cerati-crosscheck/
+rl00js0-check/
+skydex-audit/
+duplicate-candidates.csv

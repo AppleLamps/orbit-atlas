@@ -1,0 +1,447 @@
+"""Positions for any orbit, and a search of the local MPC Isolated Tracklet File (ITF)
+along an orbit's predicted path. Standard library only.
+
+  python orbit_tools.py predict "2025 NQ549" --utc 2027-08-01T04:00:00Z --observatory X05
+  python orbit_tools.py itf-path "2025 NQ549" --start 2020-01-01 --end 2026-12-13 --growth 1
+  python orbit_tools.py itf-path '{"epoch_jd":2460862.0,"a_au":98.87,...}' --start 2025-06-01 --end 2025-08-01
+
+An orbit is a catalog designation or name, or JSON elements: heliocentric J2000 ecliptic
+epoch_jd, a_au (or q_au), e (below 1), i_deg, node_deg, peri_deg, and ma_deg (or tp_jd).
+Optional keys: label, and arc as [first_utc_date, last_utc_date] for the radius growth model.
+Predictions are two-body with light time. Leads from the ITF are never official linkages.
+"""
+
+import argparse
+from bisect import bisect_right
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+import json
+from math import atan2, cos, degrees, hypot, isfinite, prod, radians, sin, sqrt, tau
+from pathlib import Path
+import sqlite3
+import struct
+
+import itf_index as itf
+from atlas import connect, resolve
+from sky_match import (
+    EARTH_RADIUS_AU, LEAPS, LIGHT_DAYS_AU, OBLIQUITY, SITES, _eccentric, _offset, _time,
+)
+from itf_query import _cells
+
+GAUSS = 0.01720209895
+EARTH_RADIUS_ARCSEC_AU = 8.794  # horizontal parallax in arcsec at 1 au
+_EARTH = None
+
+
+# ---------------------------------------------------------------- orbit input
+
+def _number(d, key):
+    v = d.get(key)
+    if v is None:
+        return None
+    v = float(v)
+    if not isfinite(v):
+        raise ValueError(f"{key} must be a finite number.")
+    return v
+
+
+def _date(value):
+    return datetime.fromisoformat(str(value)[:10]).date().isoformat()
+
+
+def parse_orbit(orbit):
+    """Return a normalized heliocentric elliptical orbit from a designation, JSON text or dict."""
+    if isinstance(orbit, str):
+        text = orbit.strip()
+        if not text:
+            raise ValueError("Enter a designation or JSON orbital elements.")
+        if text.startswith("{"):
+            try:
+                orbit = json.loads(text)
+            except json.JSONDecodeError:
+                raise ValueError("The orbit JSON could not be read.") from None
+        else:
+            return _catalog_orbit(text)
+    if not isinstance(orbit, dict):
+        raise ValueError("An orbit is a designation, JSON text or a dictionary of elements.")
+    e = _number(orbit, "e")
+    a = _number(orbit, "a_au")
+    q = _number(orbit, "q_au")
+    if e is None or not 0 <= e < 1:
+        raise ValueError("Supply an eccentricity e from 0 to below 1 (elliptical orbits only).")
+    if a is None and q is not None:
+        a = q / (1 - e)
+    if a is None or a <= 0:
+        raise ValueError("Supply a_au or q_au greater than zero.")
+    out = {"a_au": a, "e": e}
+    for key in ("epoch_jd", "i_deg", "node_deg", "peri_deg"):
+        v = _number(orbit, key)
+        if v is None:
+            raise ValueError(f"Supply {key}.")
+        out[key] = v
+    if not 0 <= out["i_deg"] <= 180:
+        raise ValueError("i_deg must be between 0 and 180.")
+    out["ma_deg"] = _number(orbit, "ma_deg")
+    out["tp_jd"] = _number(orbit, "tp_jd")
+    if out["ma_deg"] is None and out["tp_jd"] is None:
+        raise ValueError("Supply ma_deg or tp_jd.")
+    out["period_days"] = tau / (GAUSS / a ** 1.5)
+    out["label"] = str(orbit.get("label") or "supplied orbit")[:80]
+    out["source"] = "supplied"
+    arc = orbit.get("arc")
+    if arc:
+        if not (isinstance(arc, (list, tuple)) and len(arc) == 2):
+            raise ValueError("arc must be [first_date, last_date].")
+        out["first_obs"], out["last_obs"] = _date(arc[0]), _date(arc[1])
+    else:
+        out["first_obs"] = out["last_obs"] = None
+    return out
+
+
+def _catalog_orbit(label):
+    with closing(connect()) as c:
+        ids = resolve(c, label)
+        if not ids:
+            raise ValueError(f"No catalog object matches {label!r}.")
+        if len(ids) > 1:
+            names = [c.execute("select designation from objects where id=?", (i,)).fetchone()[0]
+                     for i in ids[:6]]
+            raise ValueError(f"{label!r} matches {len(ids)} objects ({', '.join(names)}). "
+                             "Use a unique designation or id:number.")
+        r = c.execute("""select id, designation, name, kind, class, source, solution, epoch_jd, a_au, e,
+                         i_deg, node_deg, peri_deg, ma_deg, tp_jd, period_days, first_obs, last_obs
+                         from objects where id=?""", (ids[0],)).fetchone()
+    if r["kind"] in ("moon", "star"):
+        raise ValueError("Moons and the Sun have no heliocentric orbit here.")
+    if r["e"] is None or not 0 <= r["e"] < 1 or not r["a_au"] or r["epoch_jd"] is None:
+        raise ValueError(f"{r['designation']} has no elliptical heliocentric orbit in the catalog.")
+    out = {k: r[k] for k in ("a_au", "e", "epoch_jd", "i_deg", "node_deg", "peri_deg", "ma_deg", "tp_jd")}
+    out["period_days"] = r["period_days"] or tau / (GAUSS / r["a_au"] ** 1.5)
+    out["label"] = r["name"] or r["designation"]
+    out["id"], out["designation"] = r["id"], r["designation"]
+    out["source"] = f"{r['source']} {r['solution'] or ''}".strip()
+    def clean(d):
+        return d if d and d[:4].isdigit() and "?" not in d else None
+    out["first_obs"], out["last_obs"] = clean(r["first_obs"]), clean(r["last_obs"])
+    return out
+
+
+# ---------------------------------------------------------------- geometry
+
+def _earth(jd):
+    """earth.bin interpolation as in sky_match, with the file read once."""
+    global _EARTH
+    if _EARTH is None:
+        _EARTH = Path(__file__).with_name("earth.bin").read_bytes()
+    index = (jd - 2441305.5) / 3
+    start = int(index) - 3
+    block = _EARTH[24 * start: 24 * (start + 8)]
+    if start < 0 or len(block) != 192:
+        raise ValueError("Earth positions cover 1972 through 2099 UTC.")
+    samples = list(struct.iter_unpack("<3d", block))
+    x = index - start
+    weights = [prod((x - j) / (i - j) for j in range(8) if j != i) for i in range(8)]
+    return tuple(sum(w * p[axis] for w, p in zip(weights, samples)) for axis in range(3))
+
+
+def observer(t, code="500"):
+    """(TT Julian date, equatorial heliocentric position in au) for an MPC site or the geocenter."""
+    utc = 2440587.5 + t.timestamp() / 86400
+    jd = utc + (10 + bisect_right(LEAPS, t.year * 100 + t.month) + 32.184) / 86400
+    earth = _earth(jd)
+    if code not in SITES:
+        return jd, earth
+    lon, r, z = SITES[code]
+    angle = radians(lon) + tau * (0.779057273264 + 1.0027378119113545 * (utc - 2451545))
+    tilt = radians(0.5566) * (jd - 2451545) / 36525
+    x, y = r * cos(angle), r * sin(angle)
+    site = (x * cos(tilt) + z * sin(tilt), y, z * cos(tilt) - x * sin(tilt))
+    return jd, tuple(p + s * EARTH_RADIUS_AU for p, s in zip(earth, site))
+
+
+def position(orb, obs):
+    """Astrometric RA, Dec (deg), observer distance and heliocentric distance (au)."""
+    jd, (ox, oy, oz) = obs
+    a, e = orb["a_au"], orb["e"]
+    node, peri, inc = map(radians, (orb["node_deg"], orb["peri_deg"], orb["i_deg"]))
+    rate = tau / orb["period_days"]
+    if orb["ma_deg"] is None:
+        mean = rate * (jd - orb["tp_jd"])
+    else:
+        mean = radians(orb["ma_deg"]) + rate * (jd - orb["epoch_jd"])
+    delay = 0.0
+    for _ in range(6):
+        angle = _eccentric(mean - rate * delay, e)
+        u = a * (cos(angle) - e)
+        v = a * sqrt(1 - e * e) * sin(angle)
+        p = u * cos(peri) - v * sin(peri)
+        q = u * sin(peri) + v * cos(peri)
+        x = p * cos(node) - q * cos(inc) * sin(node)
+        y = p * sin(node) + q * cos(inc) * cos(node)
+        z = q * sin(inc)
+        dx = x - ox
+        dy = y * cos(OBLIQUITY) - z * sin(OBLIQUITY) - oy
+        dz = y * sin(OBLIQUITY) + z * cos(OBLIQUITY) - oz
+        dist = hypot(dx, dy, dz)
+        updated = dist * LIGHT_DAYS_AU
+        if abs(updated - delay) < 1e-10:
+            break
+        delay = updated
+    return degrees(atan2(dy, dx)) % 360, degrees(atan2(dz, hypot(dx, dy))), dist, hypot(x, y, z)
+
+
+def _rate(orb, t, code):
+    a = position(orb, observer(t - timedelta(minutes=30), code))
+    b = position(orb, observer(t + timedelta(minutes=30), code))
+    east, north = _offset(a, b)
+    return east, north
+
+
+def predict_orbit(orbit: str, utc: str, observatory: str = "500") -> dict:
+    """Predict where any orbit appears at a UTC time. orbit is a catalog designation or JSON
+    elements (heliocentric J2000 ecliptic: epoch_jd, a_au or q_au, e < 1, i_deg, node_deg,
+    peri_deg, ma_deg or tp_jd). observatory is X05, W84 or 500 (geocenter). Two-body with light time."""
+    orb = parse_orbit(orbit)
+    t = _time(utc)
+    code = (observatory or "500").strip().upper()
+    if code not in SITES and code != "500":
+        raise ValueError("Use X05, W84 or 500 (geocentric).")
+    ra, dec, dist, r = position(orb, observer(t, code))
+    east, north = _rate(orb, t, code)
+    return {"orbit": _summary(orb), "utc": t.isoformat().replace("+00:00", "Z"),
+            "observatory": code, "ra_deg": ra, "dec_deg": dec, "delta_au": dist, "r_au": r,
+            "motion": {"east_arcsec_h": east, "north_arcsec_h": north},
+            "model": "Two-body heliocentric with light time" + ("" if code in SITES else ", geocentric")}
+
+
+def _summary(orb):
+    keys = ("label", "designation", "id", "source", "epoch_jd", "a_au", "e", "i_deg", "node_deg",
+            "peri_deg", "ma_deg", "tp_jd", "first_obs", "last_obs")
+    return {k: orb.get(k) for k in keys if orb.get(k) is not None}
+
+
+def compare_orbit(orbit, first, t, code, radius, second=None, t2=None):
+    """Sky Match helper: predicted positions of a supplied orbit at one or two exposures."""
+    orb = parse_orbit(orbit)
+    ra, dec, dist, r = position(orb, observer(t, code))
+    sep = hypot(*_offset(first, (ra, dec)))
+    out = {"orbit": _summary(orb), "ra_deg": ra, "dec_deg": dec, "delta_au": dist, "r_au": r,
+           "separation_arcsec": sep, "within_first_radius": sep <= radius}
+    if second is None:
+        east, north = _rate(orb, t, code)
+        out["motion"] = {"east_arcsec_h": east, "north_arcsec_h": north}
+        return out
+    ra2, dec2, _, _ = position(orb, observer(t2, code))
+    hours = (t2 - t).total_seconds() / 3600
+    pe, pn = _offset((ra, dec), (ra2, dec2))
+    oe, on = _offset(first, second)
+    out.update(ra2_deg=ra2, dec2_deg=dec2, separation2_arcsec=hypot(*_offset(second, (ra2, dec2))),
+               motion={"east_arcsec_h": pe / hours, "north_arcsec_h": pn / hours},
+               motion_error_arcsec_h=hypot(oe - pe, on - pn) / abs(hours))
+    out["within_second_radius"] = out["separation2_arcsec"] <= radius
+    return out
+
+
+# ---------------------------------------------------------------- ITF path search
+
+def _when(value, end=False):
+    text = str(value).strip()
+    if len(text) == 10:
+        text += "T23:59:59Z" if end else "T00:00:00Z"
+    return _time(text)
+
+
+def _unit(ra, dec):
+    ra, dec = radians(ra), radians(dec)
+    return cos(dec) * cos(ra), cos(dec) * sin(ra), sin(dec)
+
+
+def _angle(u, v):
+    d = max(-1.0, min(1.0, sum(a * b for a, b in zip(u, v))))
+    c = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+    return degrees(atan2(hypot(*c), d)) * 3600
+
+
+def _radius_model(orb, base, growth, cap):
+    def jd_of(d):
+        return datetime.fromisoformat(d).replace(tzinfo=timezone.utc).timestamp() / 86400 + 2440587.5
+    first = jd_of(orb["first_obs"]) if orb.get("first_obs") else orb["epoch_jd"]
+    last = jd_of(orb["last_obs"]) + 1 if orb.get("last_obs") else orb["epoch_jd"]
+    first, last = min(first, last), max(first, last)
+    def radius(jd_utc):
+        outside = max(0.0, first - jd_utc, jd_utc - last)
+        return min(cap, base + growth * outside)
+    return radius, (first, last)
+
+
+def _connect_itf(path):
+    # Read-only file; query_only stays off so a TEMP table can hold the path.
+    c = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA trusted_schema=OFF")
+    c.execute("PRAGMA temp_store=MEMORY")
+    return c
+
+
+def itf_path_search(orbit: str, start: str, end: str, radius_arcsec: float = 30,
+                    growth_arcsec_per_day: float = 0.0, max_radius_arcsec: float = 1800,
+                    limit: int = 50, include_inconsistent: bool = False) -> dict:
+    """Search the local MPC Isolated Tracklet File along an orbit's predicted path between two
+    UTC dates. orbit is a catalog designation or JSON elements (see predict_orbit). The search
+    radius is radius_arcsec inside the orbit's observed arc and grows by growth_arcsec_per_day
+    outside it, up to max_radius_arcsec. Tracklets are tested against the predicted motion.
+    Leads are not official identifications; report the ITF snapshot date."""
+    orb = parse_orbit(orbit)
+    t0, t1 = _when(start), _when(end, end=True)
+    if t1 <= t0:
+        raise ValueError("The end date must follow the start date.")
+    if (t1 - t0).days > 365 * 60:
+        raise ValueError("Search at most 60 years at a time.")
+    base, growth, cap = float(radius_arcsec), float(growth_arcsec_per_day), float(max_radius_arcsec)
+    limit = int(limit)
+    if not (0 < base <= 7200 and 0 <= growth <= 3600 and base <= cap <= 36000 and 1 <= limit <= 500):
+        raise ValueError("Use radius 0-7200 arcsec, growth 0-3600 arcsec/day, max radius 36000, limit 1-500.")
+    radius, arc = _radius_model(orb, base, growth, cap)
+    path = itf.location()
+    if not path.is_file():
+        return {"status": "not_installed", "message": "ITF not searched: local index is not installed.",
+                "leads": []}
+
+    # Geocentric samples. Steps shrink so each segment moves at most about 1 degree.
+    samples, t = [], t0
+    while True:
+        ra, dec, dist, _ = position(orb, observer(t, "500"))
+        samples.append((t, ra, dec, dist))
+        if t >= t1:
+            break
+        step = 1.0
+        if len(samples) > 1:
+            move = _angle(_unit(*samples[-2][1:3]), _unit(ra, dec)) / 3600
+            gap = (samples[-1][0] - samples[-2][0]).total_seconds() / 86400
+            if move > 0:
+                step = max(1 / 24, min(1.0, gap / move))
+        t = min(t1, t + timedelta(days=step))
+        if len(samples) > 400_000:
+            raise ValueError("The orbit moves too fast for this window. Search a shorter period.")
+    rows, units = {}, []
+    for (ta, ra, dec, dist), (tb, rb, db, distb) in zip(samples, samples[1:]):
+        ua, ub = _unit(ra, dec), _unit(rb, db)
+        mid = tuple(x + y for x, y in zip(ua, ub))
+        norm = hypot(*mid)
+        mra, mdec = degrees(atan2(mid[1], mid[0])) % 360, degrees(atan2(mid[2], hypot(mid[0], mid[1])))
+        jd = ta.timestamp() / 86400 + 2440587.5
+        reach = (_angle(ua, ub) / 2 + max(radius(jd), radius(jd + (tb - ta).total_seconds() / 86400))
+                 + EARTH_RADIUS_ARCSEC_AU / min(dist, distb) + 60)
+        lo, hi = itf.utc_us(ta), itf.utc_us(tb) + 1
+        for c in _cells(mra, mdec, reach):
+            rows.setdefault(c, []).append((lo, hi))
+    merged = []
+    for c, spans in rows.items():
+        spans.sort()
+        cur = list(spans[0])
+        for lo, hi in spans[1:]:
+            if lo <= cur[1]:
+                cur[1] = max(cur[1], hi)
+            else:
+                merged.append((c, *cur))
+                cur = [lo, hi]
+        merged.append((c, *cur))
+
+    sample_t = [itf.utc_us(s[0]) for s in samples]
+    sample_u = [_unit(s[1], s[2]) for s in samples]
+    try:
+        with closing(itf.connect(path)) as meta_db:
+            meta = itf.metadata(meta_db)
+        with closing(_connect_itf(path)) as db:
+            db.execute("CREATE TEMP TABLE path(cell INTEGER, t0 INTEGER, t1 INTEGER)")
+            db.executemany("INSERT INTO temp.path VALUES(?,?,?)", merged)
+            found = db.execute("""SELECT o.line, o.station, o.tracklet, o.utc_us, o.ra, o.dec
+                FROM obs o JOIN temp.path p ON o.cell = p.cell AND o.utc_us >= p.t0 AND o.utc_us < p.t1""").fetchall()
+            hits, scanned = [], len(found)
+            for row in found:
+                k = max(1, min(len(sample_t) - 1, bisect_right(sample_t, row["utc_us"])))
+                ta, tb = sample_t[k - 1], sample_t[k]
+                f = 0 if tb == ta else (row["utc_us"] - ta) / (tb - ta)
+                approx = tuple(a + f * (b - a) for a, b in zip(sample_u[k - 1], sample_u[k]))
+                when = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=row["utc_us"])
+                jd = row["utc_us"] / 86_400_000_000 + 2440587.5
+                limit_sep = radius(jd) + EARTH_RADIUS_ARCSEC_AU / samples[k][3]
+                if _angle(approx, _unit(row["ra"], row["dec"])) > limit_sep + 60 + _angle(sample_u[k - 1], sample_u[k]) * 0.05:
+                    continue
+                code = row["station"] if row["station"] in SITES else "500"
+                pra, pdec, dist, _ = position(orb, observer(when, code))
+                sep = hypot(*_offset((pra, pdec), (row["ra"], row["dec"])))
+                allowed = radius(jd) + (0 if code in SITES else EARTH_RADIUS_ARCSEC_AU / dist)
+                if sep <= allowed:
+                    hits.append((row, sep, allowed, when, code))
+            groups = {}
+            for row, sep, allowed, when, code in hits:
+                key = (row["station"], row["tracklet"] or f"line{row['line']}", row["utc_us"] // itf.MICRODAY)
+                if key not in groups or sep < groups[key][1]:
+                    groups[key] = (row, sep, allowed, when, code)
+            leads, inconsistent = [], 0
+            for (station, tracklet, _), (row, sep, allowed, when, code) in groups.items():
+                if row["tracklet"]:
+                    fam = db.execute("""SELECT * FROM obs WHERE station=? AND tracklet=? AND utc_us BETWEEN ? AND ?
+                        ORDER BY utc_us, line""", (station, row["tracklet"], row["utc_us"] - itf.MICRODAY // 2,
+                                                   row["utc_us"] + itf.MICRODAY // 2)).fetchall()
+                else:
+                    fam = [db.execute("SELECT * FROM obs WHERE line=?", (row["line"],)).fetchone()]
+                pe, pn = _rate(orb, when, code)
+                test, status = None, "motion_unverified"
+                if len(fam) >= 2:
+                    a, b = fam[0], fam[-1]
+                    hours = (b["utc_us"] - a["utc_us"]) / 3.6e9
+                    if hours >= 1 / 6:
+                        oe, on = _offset((a["ra"], a["dec"]), (b["ra"], b["dec"]))
+                        oe, on = oe / hours, on / hours
+                        err = hypot(oe - pe, on - pn)
+                        tol = max(1.0, 0.15 * hypot(pe, pn)) + 0.7 / hours
+                        status = "motion_consistent" if err <= tol else "motion_inconsistent"
+                        test = {"observed_rate": [oe, on], "rate_error_arcsec_h": err,
+                                "tolerance_arcsec_h": tol, "baseline_hours": hours}
+                if status == "motion_inconsistent":
+                    inconsistent += 1
+                    if not include_inconsistent:
+                        continue
+                leads.append({"tracklet": row["tracklet"] or None, "station": station,
+                              "utc": itf.iso(row["utc_us"]), "separation_arcsec": sep,
+                              "search_radius_arcsec": allowed, "status": status,
+                              "predicted_rate": [pe, pn], "motion_test": test,
+                              "observations": len(fam),
+                              "mpc80": [x["raw"].decode("ascii", "replace") for x in fam[:24]]})
+    except (sqlite3.Error, OSError, KeyError) as exc:
+        return {"status": "unavailable", "message": f"ITF not searched: {exc}", "leads": []}
+    order = {"motion_consistent": 0, "motion_unverified": 1, "motion_inconsistent": 2}
+    leads.sort(key=lambda d: (order[d["status"]], d["separation_arcsec"] / d["search_radius_arcsec"]))
+    return {"status": "searched", "snapshot": meta, "orbit": _summary(orb),
+            "window": [t0.isoformat().replace("+00:00", "Z"), t1.isoformat().replace("+00:00", "Z")],
+            "radius_model": {"radius_arcsec": base, "growth_arcsec_per_day": growth,
+                             "max_radius_arcsec": cap, "arc_jd_utc": list(arc)},
+            "rows_in_corridor": scanned, "candidates_in_radius": len(hits),
+            "lead_count": len(leads), "motion_inconsistent_excluded": 0 if include_inconsistent else inconsistent,
+            "leads": leads[:limit],
+            "message": "Two-body prediction. A lead is not an official linkage; check it with a full orbit fit."}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("predict")
+    a.add_argument("orbit"); a.add_argument("--utc", required=True); a.add_argument("--observatory", default="500")
+    b = sub.add_parser("itf-path")
+    b.add_argument("orbit"); b.add_argument("--start", required=True); b.add_argument("--end", required=True)
+    b.add_argument("--radius", type=float, default=30); b.add_argument("--growth", type=float, default=0.0)
+    b.add_argument("--max-radius", type=float, default=1800); b.add_argument("--limit", type=int, default=50)
+    b.add_argument("--include-inconsistent", action="store_true")
+    x = p.parse_args()
+    if x.cmd == "predict":
+        out = predict_orbit(x.orbit, x.utc, x.observatory)
+    else:
+        out = itf_path_search(x.orbit, x.start, x.end, x.radius, x.growth, x.max_radius, x.limit,
+                              x.include_inconsistent)
+    print(json.dumps(out, indent=2))
+
+
+if __name__ == "__main__":
+    main()

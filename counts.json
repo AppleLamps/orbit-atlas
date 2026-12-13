@@ -19,5 +19,13 @@
     "SBDB": 1603248
   },
   "matched": 1599111,
-  "sbdb_rows": 1603248
+  "sbdb_rows": 1603248,
+  "possible_duplicate_pairs": 173,
+  "possible_duplicates_by_evidence": {
+    "curated": 1,
+    "mpc_extended_link": 5,
+    "position A": 29,
+    "position B": 139
+  },
+  "orbit_flags": 2
 }

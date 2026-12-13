@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import struct
 
-from atlas import connect
+from atlas import _has_table, connect, duplicates_for
 
 # MPC east longitude (degrees), rho cos(phi'), rho sin(phi') in Earth radii.
 SITES = {"X05": (289.25058, 0.864981, -0.500958),
@@ -145,6 +145,12 @@ def _motion(offset, hours):
 
 
 def _orbit_rows(db):
+    # MPC fits flagged in orbit_flags were built from another object's observations.
+    flagged = (
+        " AND NOT EXISTS (SELECT 1 FROM orbit_flags f"
+        " WHERE f.id = o.id AND f.solution = 'mpc_alternate')"
+        if _has_table(db, "orbit_flags") else ""
+    )
     return db.execute("""
         SELECT o.id, o.designation, o.name, o.source, o.solution, o.orbit_origin,
                o.arc_days, o.epoch_jd, o.a_au, o.e, o.i_deg, o.node_deg, o.peri_deg,
@@ -156,9 +162,18 @@ def _orbit_rows(db):
                NULL, m.epoch_jd, m.a_au, m.e, m.i_deg, m.node_deg, m.peri_deg,
                m.ma_deg, m.tp_jd, 360.0 / NULLIF(m.n_deg_day, 0), m.last_obs,
                'mpc_alternate', m.n_oppositions
-        FROM objects o JOIN mpc_orbits m ON m.id = o.id WHERE o.class = 'TNO'
+        FROM objects o JOIN mpc_orbits m ON m.id = o.id WHERE o.class = 'TNO'""" + flagged + """
         ORDER BY id, solution_kind DESC
     """)
+
+
+def _excluded_solutions(db):
+    if not _has_table(db, "orbit_flags"):
+        return []
+    return [dict(r) for r in db.execute("""
+        SELECT f.id, o.designation, f.solution, f.flag, f.note
+        FROM orbit_flags f JOIN objects o ON o.id = f.id
+        WHERE o.class = 'TNO' AND f.solution = 'mpc_alternate' ORDER BY f.id""")]
 
 
 def _orbit_prediction(row, first, observer, second, start, end, observed, hours, radius):
@@ -191,12 +206,14 @@ def _orbit_prediction(row, first, observer, second, start, end, observed, hours,
 def sky_match(
     ra_deg: float, dec_deg: float, utc: str, observatory: str, radius_arcsec: float,
     ra2_deg: float | None = None, dec2_deg: float | None = None, utc2: str | None = None,
-    limit: int = 30, itf_waypoints: str | None = None,
+    limit: int = 30, itf_waypoints: str | None = None, orbit: str | None = None,
 ) -> dict:
     """Check primary and MPC TNO orbits and the local ITF. Specify decimal-degree
     positions, UTC midpoints, X05 or W84 and a first-position radius in arcseconds.
     Supply a second exposure at the same station to compare motion. Optional ITF
     waypoints use CSV lines UTC,station,RA,Dec[,east_arcsec_h,north_arcsec_h].
+    Optional orbit (any catalog designation or JSON heliocentric elements) is also
+    predicted at the exposures and reported as supplied_orbit.
     A missing or unmatched prediction is not evidence of discovery.
     """
     from itf_query import search_itf
@@ -231,6 +248,7 @@ def sky_match(
     solutions_scanned = solutions_skipped = 0
     with closing(connect()) as c:
         snapshot = c.execute("select date(max(downloaded_utc)) from provenance").fetchone()[0]
+        excluded = _excluded_solutions(c)
         for row in _orbit_rows(c):
             scanned.add(row["id"])
             solutions_scanned += 1
@@ -247,6 +265,7 @@ def sky_match(
             run = work.setdefault(row["id"], [False, []])
             run[0] |= hypot(*_offset(first, position)) <= radius
             run[1].append(row)
+        duplicates = {i: duplicates_for(c, i) for i, (hit, _) in work.items() if hit}
     for hit, rows in work.values():
         if not hit:
             continue
@@ -267,18 +286,28 @@ def sky_match(
             matches.append({**predicted[0], "orbit_predictions": predicted})
     matches.sort(key=lambda m: (m["status"] == "first_exposure_only", m["score_arcsec"],
                                 m["separation_arcsec"], m["id"]))
+    listed = {m["id"] for m in matches}
+    for m in matches[:limit]:
+        m["possible_duplicates"] = [
+            {**d, "in_results": d["id"] in listed} for d in duplicates.get(m["id"], [])
+        ]
     anchors = [(first, t, code)]
     if second is not None:
         anchors.append((second, t2, code))
     tracklets = search_itf(anchors, itf_waypoints, radius)
+    supplied = None
+    if orbit:
+        from orbit_tools import compare_orbit
+        supplied = compare_orbit(orbit, first, t, code, radius, second, t2)
     return {
         "snapshot_utc": snapshot, "observatory": code, "class": "TNO",
         "model": "Approximate topocentric J2000, two-body with light time",
         "scanned": len(scanned), "skipped": len(scanned)-len(work),
         "solutions_scanned": solutions_scanned, "solutions_skipped": solutions_skipped,
+        "excluded_solutions": excluded,
         "total": len(matches), "catalog_status": (
             "catalog_orbit_candidates" if matches else "no_catalog_match_in_search"
         ),
         "observed_motion": _motion(observed, hours) if second else None,
-        "matches": matches[:limit], "itf": tracklets,
+        "matches": matches[:limit], "itf": tracklets, "supplied_orbit": supplied,
     }

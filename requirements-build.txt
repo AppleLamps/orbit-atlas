@@ -2,3 +2,4 @@ duckdb==2.0.1
 pyarrow==26.0.1
 beautifulsoup4==4.15.0
 orjson==3.13.0
+numpy>=2.0

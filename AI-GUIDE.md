@@ -17,6 +17,20 @@ The catalog view is one row per body with the fields of objects and extra MPC me
 - first_obs, last_obs, n_obs and arc_days refer to the primary orbit. latest_obs is the later available last-observation date across the two catalogs. It does not change the primary arc length. sigma fields are marginal uncertainties. condition_code is an orbit quality indicator. Never infer a positional error ellipse from it. Values can be null. Never substitute 0 for missing data.
 - Searches return catalog matches only. An unmatched observation cannot establish discovery. Use a time-specific ephemeris and observatory for sky positions. High eccentricity alone does not establish an interstellar origin.
 
+## Any orbit
+
+`predict_orbit(orbit, utc, observatory)` and `itf_path_search(orbit, start, end, radius_arcsec, growth_arcsec_per_day, max_radius_arcsec, limit, include_inconsistent)` accept a catalog designation or JSON heliocentric J2000 ecliptic elements (`epoch_jd`, `a_au` or `q_au`, `e` < 1, `i_deg`, `node_deg`, `peri_deg`, `ma_deg` or `tp_jd`, optional `arc` and `label`). `sky_match` takes the same `orbit` argument and returns `supplied_orbit`. In path-search results, `motion_consistent` means the tracklet's measured rate agrees with the prediction, `motion_unverified` means the tracklet is too short to test, and tracklets with the wrong motion are excluded unless requested. State the ITF snapshot date, the radius model and that any lead is unconfirmed. Barycentric elements must be converted to heliocentric before use.
+
+## Possible duplicates
+
+A body that JPL has not yet linked to an older designation appears as two records. `possible_duplicates` stores candidate pairs in both directions with `evidence` (`position`, `mpc_extended_link` or `curated`), `tier` (A under 10 arcsec, B 10 to 60 arcsec, MPC for MPC links), `separation_arcsec` (heliocentric, at `epoch_jd`, the short-arc object's observation midpoint) and `dh_mag`. get_object returns these under `possible_duplicates`, and sky_match adds them to each match. Before counting bodies, decide whether to treat a pair as one object and say which choice you made. These are candidates, never official identifications. `orbit_flags` lists MPC solutions built from another object's observations; sky_match skips them.
+
+```sql
+SELECT x.designation, y.designation, p.tier, p.separation_arcsec, p.note
+FROM possible_duplicates p JOIN objects x ON x.id=p.id JOIN objects y ON y.id=p.other_id
+WHERE p.id < p.other_id ORDER BY p.tier, p.separation_arcsec;
+```
+
 ## Sky Match
 
 Call `sky_match` via MCP or import it with `from sky_match import sky_match`. The local web server accepts the same named fields as query parameters on `GET /sky-match`. This simulated example uses two exposures of Arrokoth.

@@ -4,7 +4,7 @@ A local, searchable solar system catalog for research and AI assistants. The Dec
 
 ## Getting started
 
-1. Extract the entire ZIP to a writable folder. The prebuilt database needs no download or account.
+1. Install [Git LFS](https://git-lfs.com/) once (`git lfs install`), then clone the repository: `git clone https://github.com/AppleLamps/orbit-atlas`. The prebuilt database (`solar_system.sqlite`, about 1.1 GB) and `Solar-System.parquet` (about 280 MB) arrive through Git LFS; no account is needed. If they are small text files after cloning, run `git lfs pull` in the folder. GitHub's **Download ZIP** button does not include the LFS files.
 2. On Windows with Python 3.10 or newer, double-click **Open-Atlas.cmd**. On macOS or Linux, run `python3 atlas.py --web` in this directory. The search page opens on your own computer. Keep the terminal open during use. Press Ctrl+C to stop.
 3. Search **2014 MU69** or **Ultima Thule**. Both return Arrokoth. Click its name to inspect the orbital elements and copy a JSON record. Try **Distant TNOs** to explore by perihelion.
 
@@ -35,6 +35,31 @@ Use any drive with at least 4 GB free. The first command saves the location in `
 Sky Match distinguishes **probable same reported observation** (same station, within 2 seconds and 2 arcseconds), a **consistent timestamp-offset lead** (at least two matching positions with agreeing motion), and a **possible archival night** (a distinct predicted UTC date and consistent measured tracklet motion). A single position/time coincidence stays an unverified lead. The raw MPC lines are visible in the result details. An absent or unreadable local index is reported as **ITF not searched**. A blank result does not mean a tracklet was never reported or has not been linked since the snapshot.
 
 For an older-night search, expand **Search other nights in the MPC Unlinked File** and enter one `UTC,station,RA,Dec[,east_arcsec_h,north_arcsec_h]` row per predicted epoch. Sky Match checks the same station within 30 minutes if rates are supplied and 2 minutes otherwise, using the requested radius up to 900 arcseconds. Use a suitable external orbit or measured track to supply predictions. Atlas does not invent an orbit from a short tracklet, infer that a vanished tracklet was linked, or submit anything.
+
+## Any orbit: predictions and path searches
+
+`orbit_tools.py` works with any catalog object, not only TNOs, and with orbits you supply as JSON: heliocentric J2000 ecliptic `epoch_jd`, `a_au` (or `q_au`), `e` below 1, `i_deg`, `node_deg`, `peri_deg`, and `ma_deg` (or `tp_jd`). Add `"arc": ["first date", "last date"]` to tell the path search where the orbit is well constrained. Barycentric elements give slightly different positions; convert them to heliocentric first.
+
+- **Sky Match with your orbit.** Open **Compare with your own orbit** on the Sky Match page and enter a designation or JSON. The result shows that orbit's predicted position, separation and motion at your exposures, alongside the catalog matches.
+- **Search the MPC Unlinked File along an orbit.** Enter an orbit, a date range, a radius, and how fast the radius grows per day outside the orbit's observed arc. Each tracklet found on the path is tested against the predicted motion; tracklets moving the wrong way are left out. A lead is not a linkage; confirm it with a full orbit fit.
+
+```sh
+python orbit_tools.py predict "2025 NQ549" --utc 2027-08-01T04:00:00Z --observatory X05
+python orbit_tools.py itf-path "2025 NQ549" --start 2019-01-01 --end 2026-12-13 --radius 30 --growth 1
+```
+
+With only its one-opposition catalog orbit and a growth of 1 arcsec per day, the second command finds an unlinked Subaru (T09) tracklet of 2025 NQ549 from 2023-08-13 as its single motion-consistent lead. Predictions are two-body with light time, geocentric except at X05 and W84, so a single-opposition orbit drifts over years; the growth setting allows for that.
+
+## Possible duplicates
+
+JPL SBDB is the master list, so a body that JPL and MPC have not yet linked to an older designation appears as two records. `duplicates.py` looks for these and stores them in the `possible_duplicates` table. Nothing is merged or deleted. The object view and Sky Match show a note such as **May be the same object as 706 Hirundo**.
+
+- **Position match.** A short-arc object (30 days or less, one opposition) has a similar orbit to another record, and at its own observation midpoint the two orbits place the body within 60 arcseconds of each other (heliocentric) at nearly the same distance. Brightness must agree within 1 magnitude. Tier A is under 10 arcseconds, where chance alignments are rare. Tier B is 10 to 60 arcseconds and includes some chance alignments. Fragments of one comet are skipped.
+- **MPC link.** The MPC extended file listed one designation as a secondary of another (the five rows in `conflicts`), or the MPC identifier service links them (a short hand-checked list in `duplicates.py`).
+
+The `orbit_flags` table marks MPC extended-file orbits fitted with another object's observations under a link MPC later dropped. Sky Match ignores those solutions and lists them under `excluded_solutions`.
+
+The tables come with the database. To recompute them, close the search app and run `python -m pip install numpy` then `python duplicates.py` (about two minutes). `python duplicates.py --list --tier A` prints the closest pairs. Treat every pair as a candidate; check MPC or JPL before treating two records as one body.
 
 ## Ask an AI assistant
 
@@ -98,5 +123,9 @@ Allow 6 GB of free space for downloads, temporary tables and the completed datab
 - [MPC identifier service](https://docs.minorplanetcenter.net/mpc-ops-docs/apis/query-identifier/)
 - [NASA JPL Horizons](https://ssd.jpl.nasa.gov/horizons/)
 - [JPL satellite elements](https://ssd.jpl.nasa.gov/sats/elem/)
+
+## License
+
+The code is released under the MIT License (see `LICENSE`). The catalog data in `solar_system.sqlite`, the Parquet and JSON Lines exports and `earth.bin` are derived from NASA JPL and Minor Planet Center products and remain subject to their sources' terms; the MIT License does not cover them.
 
 Cite the underlying JPL and Minor Planet Center data products for research. The provenance table stores the download timestamps and file hashes. This independent compilation is unaffiliated with those organizations.
