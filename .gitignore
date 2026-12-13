@@ -6,11 +6,13 @@ __pycache__/
 venv/
 .pytest_cache/
 
-# Generated / large snapshot data files (hosted via GitHub Releases or built locally)
+# Generated / large snapshot data files (large snapshot files tracked via Git LFS)
 *.sqlite
 *.sqlite3
 *.parquet
 *.jsonl
+!solar_system.sqlite
+!Solar-System.parquet
 !TNO.parquet
 !TNO.jsonl
 fresh-snapshot/
