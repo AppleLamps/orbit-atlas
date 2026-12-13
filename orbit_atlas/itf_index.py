@@ -100,8 +100,12 @@ def _temp(parent, suffix):
 
 
 def _hash(path):
+    # Chunked read: hashlib.file_digest needs Python 3.11, and the package supports 3.10.
+    h = hashlib.sha256()
     with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+        while block := f.read(8 * 1024 * 1024):
+            h.update(block)
+    return h.hexdigest()
 
 
 def build(source, target, *, refreshed_utc=None, source_time=None, origin=URL, minimum=1_000_000):

@@ -94,6 +94,35 @@ class ExtendedSkyMatchTests(unittest.TestCase):
                 self.assertEqual(c.execute("select name from sqlite_master").fetchone()[0],'keep_this')
 
 
+class ItfPortabilityTests(unittest.TestCase):
+    def test_hash_matches_sha256_without_file_digest(self):
+        # Python 3.10 has no hashlib.file_digest; _hash must work there too.
+        import hashlib
+        with TemporaryDirectory() as root:
+            path = Path(root) / "blob"
+            data = bytes(range(256)) * 50_000  # spans several read chunks
+            path.write_bytes(data)
+            self.assertEqual(itf._hash(path), hashlib.sha256(data).hexdigest())
+
+    def test_waypoint_station_codes_are_case_insensitive(self):
+        rows = [mpc("lead", "2014 04 27.13269", "14 10 21.92", "-12 26 00.4"),
+                mpc("lead", "2014 04 27.14936", "14 10 22.40", "-12 26 00.4")]
+        anchor = ([212.591333333, -12.43344444], sky._time("2014-04-23T03:11:04.416Z"), "W84")
+        with TemporaryDirectory() as root:
+            gz, db = Path(root) / "fixture.gz", Path(root) / "itf.sqlite3"
+            with gzip.open(gz, "wb") as f:
+                f.write(b"\n".join(rows))
+            itf.build(gz, db, minimum=1, source_time="fixture")
+            with patch("orbit_atlas.itf_index.location", return_value=db):
+                leads = {}
+                for code in ("W84", "w84", " w84 "):
+                    w = f"2014-04-27T03:11:04.416Z,{code},212.591333333,-12.43344444,18,0"
+                    leads[code] = [x["tracklet"] for x in search_itf([anchor], w, radius=4)["archival_leads"]]
+        self.assertEqual(leads["W84"], ["lead"])
+        self.assertEqual(leads["w84"], leads["W84"])
+        self.assertEqual(leads[" w84 "], leads["W84"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
