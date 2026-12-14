@@ -54,7 +54,9 @@ class SkyMatchTests(unittest.TestCase):
         args = (2.47956, -2.15886, UTC, "X05")
         hit, = sky.sky_match(*args, 1)["matches"]
         self.assertIsNone(hit["arc_days"])
-        self.assertIsNone(hit["short_arc"])
+        # JPL gives no arc for 2020 UD101, but MPC saw it at two oppositions: not a short arc.
+        self.assertEqual(hit["n_oppositions"], 2)
+        self.assertIs(hit["short_arc"], False)
         self.assertEqual(sky.sky_match(*args, 0.001)["matches"], [])
 
     def test_wrap_pole_and_eccentric_orbit(self):

@@ -40,6 +40,25 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(info["fields"], fields)
         self.assertGreater(info["snapshot"]["objects"], 1_000_000)
         self.assertIn("min_", info["filters"])
+        self.assertEqual(info["snapshot_date"], "2026-12-13")
+        self.assertIn("reliability", info["orbit_tools"])
+
+    def test_get_object_explains_empty_and_ambiguous_results(self):
+        none = call("get_object", {"identifier": "Xyzzyplonk"})
+        self.assertEqual(none["matches"], 0)
+        self.assertIn("No catalog object", none["note"])
+        io = call("get_object", {"identifier": "Io"})
+        self.assertEqual(io["matches"], 2)
+        self.assertIn("2 different objects", io["note"])
+        self.assertEqual(io["snapshot_date"], "2026-12-13")
+        self.assertNotIn("note", call("get_object", {"identifier": "Arrokoth"}))
+        with self.assertRaises(Exception):
+            call("get_object", {"identifier": "   "})
+
+    def test_predict_orbit_warning_reaches_the_agent(self):
+        r = call("predict_orbit", {"orbit": "2013 NH83", "utc": "2026-12-14T00:00:00Z"})
+        self.assertEqual(r["reliability"]["level"], "unconstrained")
+        self.assertIn("unconstrained", r["warning"])
 
     def test_catalog_tools(self):
         eris = call("get_object", {"identifier": "(136199) Eris"})

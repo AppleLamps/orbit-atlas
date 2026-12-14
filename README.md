@@ -85,7 +85,7 @@ The server exposes six read-only tools:
 | `get_object` | Resolves a name, designation, alias, `spk:` or `naif:` ID to full records, including alternate orbit solutions, aliases and possible duplicates. |
 | `search_catalog` | Filters the catalog by any numeric field, date or class (for example TNOs with perihelion beyond 50 AU), sorted and paged up to 100 rows per call. |
 | `sky_match` | Matches one or two telescope detections (RA, Dec, UTC, Rubin X05 or DECam W84) against every known TNO orbit, and checks the local MPC unlinked-tracklet index when installed. |
-| `predict_orbit` | Predicts where any catalog object, or any orbit you supply as JSON elements, appears in the sky at a given time and site. |
+| `predict_orbit` | Predicts where any catalog object, or any orbit you supply as JSON elements, appears in the sky at a given time and site, and rates how far to trust the position (good, weak, unconstrained or unknown). |
 | `itf_path_search` | Searches the MPC Isolated Tracklet File along an orbit's path between two dates for unlinked observations that fit its motion. |
 
 The server exposes no raw SQL or file access. Its only network use is the one-time database download: if the database is missing when the server starts, it fetches it in the background, and tool calls report the download's progress until it finishes.
@@ -183,6 +183,7 @@ To search other nights from Sky Match, expand **Search other nights in the MPC U
 
 - **Compare your orbit in Sky Match.** Open **Compare with your own orbit** and enter a designation or JSON. The result adds that orbit's predicted position, separation and motion beside the catalog matches.
 - **Search unlinked tracklets along an orbit.** Give an orbit, a date range, a radius and how fast the radius grows per day outside the observed arc. Every tracklet on the path is tested against the predicted motion, and tracklets moving the wrong way are dropped. Confirm any lead with a full orbit fit.
+- **Know how far to trust a prediction.** Every prediction carries a `reliability` rating built from the catalog's condition code, arc length and uncertainties. An orbit seen on one night, or with condition code 9, is rated `unconstrained` and comes with a warning: its position can be wrong by degrees, so treat it as the centre of a wide search.
 
 For example, starting from its one-opposition catalog orbit with a growth of 1 arcsecond per day, the `itf-path` command above finds an unlinked Subaru (T09) tracklet of 2025 NQ549 from 2023-08-13 as its single motion-consistent lead.
 

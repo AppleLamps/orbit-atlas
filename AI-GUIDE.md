@@ -29,9 +29,22 @@ The catalog view is one row per body with the fields of objects and extra MPC me
 
 `predict_orbit(orbit, utc, observatory)` and `itf_path_search(orbit, start, end, radius_arcsec, growth_arcsec_per_day, max_radius_arcsec, limit, include_inconsistent)` accept a catalog designation or JSON heliocentric J2000 ecliptic elements (`epoch_jd`, `a_au` or `q_au`, `e` < 1, `i_deg`, `node_deg`, `peri_deg`, `ma_deg` or `tp_jd`, optional `arc` and `label`). `sky_match` takes the same `orbit` argument and returns `supplied_orbit`. In path-search results, `motion_consistent` means the tracklet's measured rate agrees with the prediction, `motion_unverified` means the tracklet is too short to test, and tracklets with the wrong motion are excluded unless requested. State the ITF snapshot date, the radius model and that any lead is unconfirmed. Barycentric elements must be converted to heliocentric before use.
 
+## How far to trust a position
+
+Every `predict_orbit`, `itf_path_search` and supplied-orbit Sky Match result carries `reliability`, built from the catalog's own uncertainty fields:
+
+- `good`: a well-determined orbit. Positions near the epoch typically agree with JPL Horizons to an arcsecond or better.
+- `weak`: an arc of 30 days or less, a single opposition, condition code 6 to 8, or a sigma above 5% of the value. Expect errors from tens of arcseconds to degrees, growing with time from the observed arc.
+- `unconstrained`: condition code 9, a sigma larger than half the value, or a single night of observations. The position is a placeholder and can be wrong by degrees or more. Use it only as the centre of a wide search, such as `itf_path_search` with a growing radius.
+- `unknown`: a supplied orbit, which carries no uncertainty.
+
+Results more than 3 years from the orbit epoch also note two-body drift, which can reach tens of arcseconds even for a good orbit. Whenever a result has a `warning`, pass it on. Never quote an `unconstrained` position as where an object is, and quote positions to a precision the reliability supports. For a precise position with a formal uncertainty, use JPL Horizons.
+
+The same caution applies to rankings. Sorting by `q_au`, `a_au` or other elements surfaces placeholder orbits first: many of the most extreme values belong to condition-code-9 orbits with sigma_q_au in the thousands of AU. Filter on `condition_code` or the sigma fields, or report them beside each result.
+
 ## Possible duplicates
 
-A body that JPL has not yet linked to an older designation appears as two records. `possible_duplicates` stores candidate pairs in both directions with `evidence` (`position`, `mpc_extended_link` or `curated`), `tier` (A under 10 arcsec, B 10 to 60 arcsec, MPC for MPC links), `separation_arcsec` (heliocentric, at `epoch_jd`, the short-arc object's observation midpoint) and `dh_mag`. get_object returns these under `possible_duplicates`, and sky_match adds them to each match. Before counting bodies, decide whether to treat a pair as one object and say which choice you made. These are candidates, never official identifications. `orbit_flags` lists MPC solutions built from another object's observations; sky_match skips them.
+A body that JPL has not yet linked to an older designation appears as two records. `possible_duplicates` stores candidate pairs in both directions with `evidence` (`position`, `mpc_extended_link` or `curated`), `tier` (A under 10 arcsec, B 10 to 60 arcsec, MPC for MPC links), `separation_arcsec` (heliocentric, at `epoch_jd`, the short-arc object's observation midpoint) and `dh_mag`. get_object returns these under `possible_duplicates`, and sky_match adds them to each match. Before counting bodies, decide whether to treat a pair as one object and say which choice you made. These are candidates, never official identifications. `orbit_flags` lists MPC solutions built from another object's observations; sky_match skips them. The snapshot reports `possible_duplicate_pairs` as pairs and `possible_duplicates_by_evidence` as evidence rows; one pair (2016 LB89 and 2025 MH352) carries both position and MPC-link evidence, so the evidence counts sum to one more than the pair count, and the SQL below returns one row per pair and evidence type.
 
 ```sql
 SELECT x.designation, y.designation, p.tier, p.separation_arcsec, p.note
@@ -54,6 +67,10 @@ Call `sky_match` via MCP or import it with `from orbit_atlas.sky_match import sk
 Use astrometric J2000 degrees, UTC midpoints in 1972 through 2099 and X05 (Rubin) or W84 (DECam). Omit all three second fields for one exposure. The radius applies at the first midpoint. `total` counts candidates before `limit` (default 30, maximum 100). Report `snapshot_utc`, the primary solution and its epoch, separation, motion and arc flags. `short_arc` is true through 30 days and null for unknown arcs.
 
 The offline search covers TNOs only. With two exposures at one site, `score_arcsec` combines first separation and displacement mismatch in quadrature. Lower scores rank first. Motion is east and north in arcseconds per hour over the exposure interval or a centered hour for one position. Treat results as candidates. Two-body propagation omits perturbations, and a small score gives no formal confidence level.
+
+`matches` is deduplicated by object; `orbit_predictions` shows the primary and MPC solutions separately. A `first_exposure_only` result missed the radius at the second epoch. A result with no matches carries a `note`: an unmatched detection does not establish a discovery, because Sky Match covers cataloged TNOs only, with two-body orbits, as of the snapshot.
+
+The separate `itf` result is `not_installed`, `unavailable` or `searched`; state which, and the ITF snapshot date. Keep same-observation candidates (same station within 2 s and 2″), timing-offset leads and possible archival nights separate. Only call an archival night a motion-consistent lead when the result says `possible_additional_night`, and never present any result as an official linkage. To search other dates, supply `itf_waypoints` as newline-separated `UTC,station,RA,Dec[,east_arcsec_h,north_arcsec_h]` rows built from genuine predictions. Sky Match makes no network requests.
 
 ## Example queries
 
@@ -90,9 +107,3 @@ Example AI tool arguments for search_catalog
 ```
 
 A tool page is a subset. To obtain an exact total use COUNT(*) or page until exhausted. If a question requires the current orbit, confirm it with the source instead of describing this snapshot as live.
-
-## Sky Match and unlinked reports
-
-Use the `sky_match` tool with `ra_deg`, `dec_deg`, `utc` (UTC midpoint), `observatory` (X05 or W84), and `radius_arcsec`. Provide `ra2_deg`, `dec2_deg`, and `utc2` together to rank by measured motion. `matches` is deduplicated by object; `orbit_predictions` shows primary and MPC solutions separately. A `first_exposure_only` result missed the requested radius at the second epoch.
-
-The separate `itf` result distinguishes `not_installed`, `unavailable`, and `searched`. State the snapshot date and whether it was searched. Keep same-observation candidates (2 s and 2″ at the same station), timing-offset leads, and possible archival nights separate. Only call an archival night a motion-consistent lead when the API returns `possible_additional_night`; never present any result as an official linkage. Supply `itf_waypoints` as newline-separated `UTC,station,RA,Dec[,east_arcsec_h,north_arcsec_h]` using genuine predictions to search other dates. No network requests are made by Sky Match.

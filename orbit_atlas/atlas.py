@@ -1,6 +1,6 @@
 """Read-only CLI, local web app and shared search layer. Standard library only."""
 
-import argparse, inspect, json, sqlite3, re, traceback, webbrowser, math
+import argparse, calendar, inspect, json, sqlite3, re, traceback, webbrowser, math
 from contextlib import closing
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -122,6 +122,12 @@ def record(c, i):
     return out
 
 
+def snapshot_date():
+    """UTC date the catalog's source files were downloaded."""
+    with closing(connect()) as c:
+        return c.execute("select date(max(downloaded_utc)) from provenance").fetchone()[0]
+
+
 def lookup(name):
     with closing(connect()) as c:
         ids = resolve(c, name)
@@ -149,11 +155,28 @@ def _date_key(value):
     match = DATE.fullmatch(str(value).strip())
     if not match:
         raise ValueError("Enter dates as YYYY-MM-DD")
+    parts = [p for p in match[2].split("-") if p]
+    if parts and parts[0].isdigit() and not 1 <= int(parts[0]) <= 12:
+        raise ValueError(f"{value} has no month {parts[0]}. Enter dates as YYYY-MM-DD")
+    if len(parts) == 2 and parts[1].isdigit():
+        year, month, day = int(match[1]), int(parts[0]), int(parts[1])
+        last = calendar.monthrange(year, month)[1] if 1 <= year <= 9999 else 31
+        if not 1 <= day <= last:
+            raise ValueError(f"{value} is not a calendar date. Enter dates as YYYY-MM-DD")
     return f"{int(match[1]) + 100000:06d}{match[2]}"
 
 
 def search(filters=None, order="id", limit=30, offset=0, label=""):
-    """Numeric comparisons support min_, max_, gt_, lt_. Bare keys require equality."""
+    """Numeric comparisons support min_, max_, gt_, lt_. Bare keys require equality,
+    which ignores letter case for text fields (class "tno" matches "TNO")."""
+    try:
+        limit, offset = int(limit), int(offset)
+    except (TypeError, ValueError):
+        raise ValueError("limit and offset must be whole numbers") from None
+    if limit < 1:
+        raise ValueError("limit must be at least 1")
+    if offset < 0:
+        raise ValueError("offset cannot be negative")
     with closing(connect()) as c:
         cond = []
         args = []
@@ -166,7 +189,7 @@ def search(filters=None, order="id", limit=30, offset=0, label=""):
         for key, v in (filters or {}).items():
             if v is None or v == "":
                 continue
-            op = "="
+            given, op = key, "="
             for prefix, o in [
                 ("min_", ">="),
                 ("max_", "<="),
@@ -180,14 +203,18 @@ def search(filters=None, order="id", limit=30, offset=0, label=""):
             if key not in fields:
                 raise ValueError("Unknown field " + key)
             if key in numeric:
-                v = float(v)
+                try:
+                    v = float(v)
+                except (TypeError, ValueError):
+                    raise ValueError(f"{given} needs a number, not {v!r}") from None
                 if not math.isfinite(v):
-                    raise ValueError("Enter a finite number")
+                    raise ValueError(f"{given} needs a finite number")
             if key in dates:
                 cond.append(_date_sql(key) + op + "?")
                 args.append(_date_key(v))
                 continue
-            cond.append(key + op + "?")
+            # Text fields compare without regard to case, as lookups do.
+            cond.append(key + op + ("?" if key in numeric else "? collate nocase"))
             args.append(v)
         column = order.removeprefix("-")
         if column not in fields:
@@ -209,7 +236,7 @@ def search(filters=None, order="id", limit=30, offset=0, label=""):
         return [
             dict(r)
             for r in c.execute(
-                sql, args + [min(500, max(1, int(limit))), max(0, int(offset))]
+                sql, args + [min(500, limit), offset]
             )
         ]
 

@@ -124,11 +124,13 @@ class SearchTests(unittest.TestCase):
         tail = search({"class": "TNO"}, "diameter_km", 5, known)
         self.assertTrue(tail and all(r["diameter_km"] is None for r in tail))
 
-    def test_limit_and_offset_are_clamped(self):
-        self.assertEqual(len(search({"class": "TNO"}, limit=0)), 1)
+    def test_limit_and_offset(self):
         self.assertEqual(len(search({"class": "TNO"}, limit=10**6)), 500)
-        self.assertEqual(search({"class": "TNO"}, limit=3, offset=-5), search({"class": "TNO"}, limit=3))
         self.assertEqual(search({"class": "TNO"}, limit="3"), search({"class": "TNO"}, limit=3))
+        # Impossible values are errors, so a mistake never looks like a real (short) answer.
+        for kw in (dict(limit=0), dict(limit=-1), dict(offset=-5), dict(limit="many")):
+            with self.subTest(**kw), self.assertRaises(ValueError):
+                search({"class": "TNO"}, **kw)
 
     def test_label_narrows_the_search(self):
         tno = search({"class": "TNO"}, label="Arrokoth")
