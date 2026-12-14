@@ -42,6 +42,7 @@ class StoredDuplicateTests(unittest.TestCase):
 class FlagRuleTests(unittest.TestCase):
     def setUp(self):
         self.c = sqlite3.connect(":memory:")
+        self.addCleanup(self.c.close)
         self.c.executescript("""
             create table objects(id integer primary key, designation text, n_obs integer,
                                  first_obs text, last_obs text);
@@ -83,6 +84,7 @@ class ScanTests(unittest.TestCase):
 
     def setUp(self):
         self.c = sqlite3.connect(":memory:")
+        self.addCleanup(self.c.close)
         with closing(connect()) as live:
             for name in ("objects", "mpc_orbits", "aliases", "conflicts"):
                 self.c.execute(live.execute("select sql from sqlite_master where name=?",

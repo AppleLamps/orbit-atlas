@@ -51,7 +51,9 @@ class MissingUncertaintyTests(unittest.TestCase):
         r = predict_orbit("3D", "2027-01-01T00:00:00Z", "500")
         self.assertEqual(r["reliability"]["level"], "unconstrained")  # lost since the 1850s
         self.assertGreater(r["reliability"]["years_from_epoch"], 150)
-        self.assertGreater(r["reliability"]["position_error_arcsec_estimate"], 36000)  # over 10 degrees
+        # No uncertainty on record, so there is no combined estimate, only the model's own error.
+        self.assertIsNone(r["reliability"]["position_error_arcsec_estimate"])
+        self.assertGreater(r["reliability"]["model_error_arcsec_estimate"], 36000)  # over 10 degrees
         self.assertIn("degrees", r["warning"])
 
 
