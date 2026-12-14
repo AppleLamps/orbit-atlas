@@ -105,6 +105,7 @@ class BuildTests(unittest.TestCase):
         lines = [mpc(track="a", when="2020 05 02.5"), b"header text", mpc(track="b", when="2020 05 01.5"),
                  mpc(note="s")]
         meta = self.build(lines)
+        self.assertEqual(meta["source_url"], itf.URL)
         self.assertEqual((meta["observations"], meta["unindexed_lines"]), (2, 2))
         self.assertEqual((meta["first_utc"], meta["last_utc"]), ("2020-05-01T12:00:00Z", "2020-05-02T12:00:00Z"))
         with closing(itf.connect(self.db)) as c:
@@ -187,8 +188,30 @@ class DownloadTests(unittest.TestCase):
             headers = {"Content-Length": "5", "Last-Modified": "Sun, 13 Dec 2026 00:00:00 GMT"}
 
         with TemporaryDirectory() as root, patch.object(itf, "urlopen", return_value=Response(b"bytes")):
-            path, stamp = itf.fetch(Path(root))
-            self.assertEqual((path.read_bytes(), stamp), (b"bytes", "Sun, 13 Dec 2026 00:00:00 GMT"))
+            path, stamp, origin = itf.fetch(Path(root))
+            self.assertEqual((path.read_bytes(), stamp, origin),
+                             (b"bytes", "Sun, 13 Dec 2026 00:00:00 GMT", itf.URL))
+
+    def test_primary_url(self):
+        self.assertEqual(itf.URL, "https://data.minorplanetcenter.net/iau/ITF/itf.txt.gz")
+
+    def test_falls_back_when_primary_fails(self):
+        class Response(io.BytesIO):
+            headers = {"Content-Length": "5", "Last-Modified": "Sun, 13 Dec 2026 00:00:00 GMT"}
+
+        calls = []
+
+        def urlopen(req, timeout=50):
+            calls.append(req.full_url)
+            if req.full_url == itf.URL:
+                raise OSError("TLS handshake failed")
+            return Response(b"bytes")
+
+        with TemporaryDirectory() as root, patch.object(itf, "urlopen", side_effect=urlopen):
+            path, stamp, origin = itf.fetch(Path(root))
+            self.assertEqual(calls, [itf.URL, itf.FALLBACK_URL])
+            self.assertEqual((path.read_bytes(), stamp, origin),
+                             (b"bytes", "Sun, 13 Dec 2026 00:00:00 GMT", itf.FALLBACK_URL))
 
 
 if __name__ == "__main__":

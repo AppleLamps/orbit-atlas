@@ -12,13 +12,15 @@ import re
 import shutil
 import sqlite3
 from tempfile import NamedTemporaryFile
+from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 CONFIG = DATA / "itf-location.json"
 LEGACY_CONFIG = ROOT / "itf-location.json"
-URL = "https://minorplanetcenter.net/iau/ITF/itf.txt.gz"
+URL = "https://data.minorplanetcenter.net/iau/ITF/itf.txt.gz"
+FALLBACK_URL = "https://minorplanetcenter.net/iau/ITF/itf.txt.gz"
 EPOCH = date(1970, 1, 1).toordinal()
 MICRODAY = 86_400_000_000
 VERSION = 1
@@ -226,26 +228,45 @@ def activate(target):
         tmp.unlink(missing_ok=True)
 
 
+def _download(url, cache):
+    req = Request(url, headers={"User-Agent": "Orbit Atlas/1.0 (public ITF snapshot)"})
+    with urlopen(req, timeout=50) as response, cache.open("wb") as out:
+        source_time = response.headers.get("Last-Modified")
+        expected = response.headers.get("Content-Length")
+        count = 0
+        while block := response.read(1 << 20):
+            count += len(block)
+            if count > 2 * 1024**3:
+                raise OSError("ITF source exceeded the 2 GiB download cap.")
+            out.write(block)
+        if expected and count != int(expected):
+            raise OSError("Incomplete ITF download.")
+    return source_time
+
+
+def _fallback_after(exc):
+    """Retry on the legacy host only for transport errors, not checksum/size validation."""
+    if isinstance(exc, OSError):
+        msg = exc.args[0] if exc.args else ""
+        if msg == "Incomplete ITF download." or "download cap" in str(msg):
+            return False
+    return isinstance(exc, (URLError, OSError))
+
+
 def fetch(parent):
     """Download gzip into a temporary file; don't create or touch the live index."""
-    cache = _temp(parent, ".txt.gz")
-    try:
-        req = Request(URL, headers={"User-Agent": "Orbit Atlas/1.0 (public ITF snapshot)"})
-        with urlopen(req, timeout=50) as response, cache.open("wb") as out:
-            source_time = response.headers.get("Last-Modified")
-            expected = response.headers.get("Content-Length")
-            count = 0
-            while block := response.read(1 << 20):
-                count += len(block)
-                if count > 2 * 1024**3:
-                    raise OSError("ITF source exceeded the 2 GiB download cap.")
-                out.write(block)
-            if expected and count != int(expected):
-                raise OSError("Incomplete ITF download.")
-    except BaseException:
-        cache.unlink(missing_ok=True)
-        raise
-    return cache, source_time
+    for n, url in enumerate((URL, FALLBACK_URL)):
+        cache = _temp(parent, ".txt.gz")
+        try:
+            return cache, _download(url, cache), url
+        except (URLError, OSError) as exc:
+            cache.unlink(missing_ok=True)
+            if n or not _fallback_after(exc):
+                raise
+        except BaseException:
+            cache.unlink(missing_ok=True)
+            raise
+    raise RuntimeError("unreachable")
 
 
 def main():
@@ -278,11 +299,11 @@ def main():
     downloaded = None
     try:
         if args.source:
-            source, stamp = args.source, args.last_modified
+            source, stamp, origin = args.source, args.last_modified, URL
         else:
-            source, stamp = fetch(target.parent)
+            source, stamp, origin = fetch(target.parent)
             downloaded = source
-        result = build(source, target, source_time=stamp)
+        result = build(source, target, source_time=stamp, origin=origin)
         if args.activate:
             activate(target)
         print(json.dumps(result, indent=2), flush=True)
