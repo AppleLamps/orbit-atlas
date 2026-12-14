@@ -123,6 +123,26 @@ class ItfPortabilityTests(unittest.TestCase):
         self.assertEqual(leads[" w84 "], leads["W84"])
 
 
+class WaypointInputTests(unittest.TestCase):
+    def test_rejected_waypoints(self):
+        from orbit_atlas.itf_query import _waypoints
+        row = "2026-06-01T03:00:00Z,W84,10,20"
+        for value in [["not", "text"], "x" * 10001, "\n".join([row] * 21), "2026-06-01T03:00:00Z,W84,10",
+                      row + ",1", row.replace("W84", "W8"), row.replace("W84", "W8!"),
+                      row + ",1,nan", row + ",3601,0", row.replace(",10,", ",360,"),
+                      row.replace("2026-06-01T03:00:00Z", "2026-06-01")]:
+            with self.subTest(value=str(value)[:60]), self.assertRaises(ValueError):
+                _waypoints(value)
+
+    def test_accepted_waypoints(self):
+        from orbit_atlas.itf_query import _waypoints
+        rows = _waypoints("\n\n 2026-06-01T03:00:00Z , w84 , 10 , 20 \n2026-06-02T03:00:00Z,X05,11,21,1.5,-2\n,,,\n")
+        self.assertEqual([(r[2], r[3]) for r in rows], [("W84", None), ("X05", (1.5, -2.0))])
+        self.assertEqual(rows[0][0], (10.0, 20.0))
+        self.assertEqual(_waypoints(None), [])
+        self.assertEqual(_waypoints(""), [])
+
+
 if __name__ == "__main__":
     unittest.main()
 

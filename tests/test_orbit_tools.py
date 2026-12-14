@@ -173,5 +173,36 @@ class PathSearchTests(unittest.TestCase):
         self.assertTrue(any(l["status"] == "motion_consistent" for l in r["leads"]))
 
 
+class LimitsAndCommandLineTests(unittest.TestCase):
+    def test_path_search_limits(self):
+        good = dict(orbit="486958", start="2020-01-01", end="2020-02-01")
+        for change in [dict(radius_arcsec=0), dict(radius_arcsec=7201), dict(growth_arcsec_per_day=-1),
+                       dict(max_radius_arcsec=10, radius_arcsec=20), dict(max_radius_arcsec=36001),
+                       dict(limit=0), dict(limit=501), dict(radius_arcsec="nan"),
+                       dict(start="1971-12-31"), dict(end="2100-01-01"), dict(start="2020/01/01"),
+                       dict(end="2019-12-31")]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                ot.itf_path_search(**{**good, **change})
+
+    def test_corrupt_index_is_reported_not_raised(self):
+        with TemporaryDirectory() as root:
+            bad = Path(root) / "itf.sqlite3"
+            bad.write_bytes(b"not a database" * 100)
+            with patch("orbit_atlas.itf_index.location", return_value=bad):
+                r = ot.itf_path_search("486958", "2020-04-25", "2020-05-10")
+        self.assertEqual((r["status"], r["leads"]), ("unavailable", []))
+        self.assertIn("ITF not searched", r["message"])
+
+    def test_predict_command(self):
+        done = subprocess.run(
+            [sys.executable, "-m", "orbit_atlas.orbit_tools", "predict", "486958", "--utc", UTC,
+             "--observatory", "x05"], cwd=Path(__file__).resolve().parent.parent,
+            capture_output=True, text=True, check=True)
+        out = json.loads(done.stdout)
+        self.assertEqual(out["observatory"], "X05")
+        self.assertLess(math.hypot(*sky._offset(ARROKOTH, (out["ra_deg"], out["dec_deg"]))), 0.001)
+        self.assertEqual(out["orbit"]["designation"], "486958")
+
+
 if __name__ == "__main__":
     unittest.main()
