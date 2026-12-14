@@ -83,9 +83,9 @@ The server exposes six read-only tools:
 |---|---|
 | `describe_catalog` | Returns coverage counts, field names, units and filter syntax. Agents should call it first. |
 | `get_object` | Resolves a name, designation, alias, `spk:` or `naif:` ID to full records, including alternate orbit solutions, aliases and possible duplicates. |
-| `search_catalog` | Filters the catalog by any numeric field, date or class (for example TNOs with perihelion beyond 50 AU), sorted and paged up to 100 rows per call. |
-| `sky_match` | Matches one or two telescope detections (RA, Dec, UTC, Rubin X05 or DECam W84) against every known TNO orbit, and checks the local MPC unlinked-tracklet index when installed. |
-| `predict_orbit` | Predicts where any catalog object, or any orbit you supply as JSON elements, appears in the sky at a given time and site, and rates how far to trust the position (good, weak, unconstrained or unknown). |
+| `search_catalog` | Filters the catalog by any numeric field, date or class (for example TNOs with perihelion beyond 50 AU), sorted and paged up to 100 rows per call. Marks each row's orbit quality and notes placeholder orbits and sparse sort fields. |
+| `sky_match` | Matches one or two telescope detections (RA, Dec, UTC, Rubin X05 or DECam W84) against every known TNO orbit, rates each match's reliability, and checks the local MPC unlinked-tracklet index when installed. |
+| `predict_orbit` | Predicts where any catalog object, or any orbit you supply as JSON elements, appears in the sky at a given time and site, and rates how far to trust the position (good, weak, unconstrained or unknown), including close approaches to Earth. Uses the MPC solution when its epoch is much closer to the requested time. |
 | `itf_path_search` | Searches the MPC Isolated Tracklet File along an orbit's path between two dates for unlinked observations that fit its motion. |
 
 The server exposes no raw SQL or file access. Its only network use is the one-time database download: if the database is missing when the server starts, it fetches it in the background, and tool calls report the download's progress until it finishes.

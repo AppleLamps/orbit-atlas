@@ -119,7 +119,31 @@ def record(c, i):
     flags = orbit_flags_for(c, i)
     if flags:
         out["orbit_flags"] = flags
-    return out
+    return _withhold_flagged(c, [out])[0]
+
+
+_B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+def unpack(label):
+    """Unpack an MPC packed designation (K14M69U -> 2014 MU69, A0345 -> 100345,
+    ~0000 -> 620000). Returns None for anything else."""
+    s = str(label).strip()
+    m = re.fullmatch(r"([IJK])(\d\d)([A-HJ-Y])([0-9A-Za-z])(\d)([A-HJ-Z])", s)
+    if m:
+        century = {"I": 18, "J": 19, "K": 20}[m[1]]
+        cycle = _B62.index(m[4]) * 10 + int(m[5])
+        return f"{century}{m[2]} {m[3]}{m[6]}{cycle or ''}"
+    m = re.fullmatch(r"([A-Za-z])(\d{4})", s)
+    if m:
+        return str(_B62.index(m[1]) * 10000 + int(m[2]))
+    m = re.fullmatch(r"~([0-9A-Za-z]{4})", s)
+    if m:
+        n = 0
+        for ch in m[1]:
+            n = n * 62 + _B62.index(ch)
+        return str(620000 + n)
+    return None
 
 
 def snapshot_date():
@@ -131,7 +155,13 @@ def snapshot_date():
 def lookup(name):
     with closing(connect()) as c:
         ids = resolve(c, name)
-        return {"matches": len(ids), "records": [record(c, i) for i in ids[:20]]}
+        unpacked = None if ids else unpack(name)
+        if unpacked:
+            ids = resolve(c, unpacked)
+        out = {"matches": len(ids), "records": [record(c, i) for i in ids[:20]]}
+        if unpacked and ids:
+            out["unpacked_designation"] = unpacked
+        return out
 
 
 fields = "id designation name kind class source a_au e q_au aphelion_au i_deg h_mag diameter_km arc_days n_obs first_obs last_obs latest_obs condition_code period_days sigma_a_au sigma_q_au n_oppositions neo pha earth_moid_au".split()
@@ -166,6 +196,60 @@ def _date_key(value):
     return f"{int(match[1]) + 100000:06d}{match[2]}"
 
 
+def _where(c, filters, label=""):
+    """SQL conditions and arguments for search filters; None when label matches nothing."""
+    cond, args = [], []
+    if label:
+        ids = resolve(c, label)
+        if not ids:
+            return None
+        cond += ["id in (" + ",".join("?" for i in ids) + ")"]
+        args += ids
+    for key, v in (filters or {}).items():
+        if v is None or v == "":
+            continue
+        given, op = key, "="
+        for prefix, o in [("min_", ">="), ("max_", "<="), ("gt_", ">"), ("lt_", "<")]:
+            if key.startswith(prefix):
+                op = o
+                key = key[len(prefix):]
+                break
+        if key not in fields:
+            raise ValueError(f"Unknown field {key}. Fields: {', '.join(fields)}")
+        if key in numeric:
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                raise ValueError(f"{given} needs a number, not {v!r}") from None
+            if not math.isfinite(v):
+                raise ValueError(f"{given} needs a finite number")
+        if key in dates:
+            cond.append(_date_sql(key) + op + "?")
+            args.append(_date_key(v))
+            continue
+        # Text fields compare without regard to case, as lookups do.
+        cond.append(key + op + ("?" if key in numeric else "? collate nocase"))
+        args.append(v)
+    return cond, args
+
+
+def _withhold_flagged(c, rows):
+    """Opposition counts and last-observation dates from a flagged MPC fit (one built with
+    another object's observations) do not describe the object: drop them."""
+    if not _has_table(c, "orbit_flags"):
+        return rows
+    flagged = {r[0] for r in c.execute("select id from orbit_flags where solution='mpc_alternate'")}
+    for row in rows:
+        if row.get("id") in flagged:
+            if "n_oppositions" in row:
+                row["n_oppositions"] = None
+            if "latest_obs" in row:
+                row["latest_obs"] = row.get("last_obs")
+            row["mpc_fields_withheld"] = ("The MPC solution for this object is flagged in orbit_flags, so "
+                                          "its opposition count and dates are not shown.")
+    return rows
+
+
 def search(filters=None, order="id", limit=30, offset=0, label=""):
     """Numeric comparisons support min_, max_, gt_, lt_. Bare keys require equality,
     which ignores letter case for text fields (class "tno" matches "TNO")."""
@@ -177,68 +261,47 @@ def search(filters=None, order="id", limit=30, offset=0, label=""):
         raise ValueError("limit must be at least 1")
     if offset < 0:
         raise ValueError("offset cannot be negative")
+    column = (order or "id").removeprefix("-")
+    if column not in fields:
+        raise ValueError(f"Unknown sort field {column!r}. Sort by one of: {', '.join(fields)}")
     with closing(connect()) as c:
-        cond = []
-        args = []
-        if label:
-            ids = resolve(c, label)
-            if not ids:
-                return []
-            cond += ["id in (" + ",".join("?" for i in ids) + ")"]
-            args += ids
-        for key, v in (filters or {}).items():
-            if v is None or v == "":
-                continue
-            given, op = key, "="
-            for prefix, o in [
-                ("min_", ">="),
-                ("max_", "<="),
-                ("gt_", ">"),
-                ("lt_", "<"),
-            ]:
-                if key.startswith(prefix):
-                    op = o
-                    key = key[len(prefix) :]
-                    break
-            if key not in fields:
-                raise ValueError("Unknown field " + key)
-            if key in numeric:
-                try:
-                    v = float(v)
-                except (TypeError, ValueError):
-                    raise ValueError(f"{given} needs a number, not {v!r}") from None
-                if not math.isfinite(v):
-                    raise ValueError(f"{given} needs a finite number")
-            if key in dates:
-                cond.append(_date_sql(key) + op + "?")
-                args.append(_date_key(v))
-                continue
-            # Text fields compare without regard to case, as lookups do.
-            cond.append(key + op + ("?" if key in numeric else "? collate nocase"))
-            args.append(v)
-        column = order.removeprefix("-")
-        if column not in fields:
-            raise ValueError("Unknown sort field")
+        where = _where(c, filters, label)
+        if where is None:
+            return []
+        cond, args = where
         order_by = (
             (_date_sql(column) if column in dates else column)
             + (" desc" if order.startswith("-") else " asc")
             + " nulls last,id"
         )
         sql = (
-            "select "
-            + ",".join(fields)
-            + " from catalog "
+            "select " + ",".join(fields) + " from catalog "
             + ("where " + " and ".join(cond) if cond else "")
-            + " order by "
-            + order_by
-            + " limit ? offset ?"
+            + " order by " + order_by + " limit ? offset ?"
         )
-        return [
-            dict(r)
-            for r in c.execute(
-                sql, args + [min(500, limit), offset]
-            )
-        ]
+        rows = [dict(r) for r in c.execute(sql, args + [min(500, limit), offset])]
+        return _withhold_flagged(c, rows)
+
+
+def coverage(filters=None, column="id", label=""):
+    """(rows matching the filters with a value in column, rows matching the filters)."""
+    if column not in fields:
+        raise ValueError(f"Unknown field {column!r}")
+    with closing(connect()) as c:
+        where = _where(c, filters, label)
+        if where is None:
+            return 0, 0
+        cond, args = where
+        sql = (f"select count({column}), count(*) from catalog "
+               + ("where " + " and ".join(cond) if cond else ""))
+        return tuple(c.execute(sql, args).fetchone())
+
+
+def text_values(column):
+    """Distinct values of a short text column such as class or kind."""
+    with closing(connect()) as c:
+        return [r[0] for r in c.execute(f"select distinct {column} from objects where {column} is not null "
+                                         f"order by 1")]
 
 
 class RequestError(Exception):

@@ -13,9 +13,9 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mcp.server.fastmcp import FastMCP
-from orbit_atlas.atlas import lookup, search, fields, snapshot_date, DATA
+from orbit_atlas.atlas import coverage, lookup, search, fields, snapshot_date, text_values, DATA
 from orbit_atlas.sky_match import sky_match
-from orbit_atlas.orbit_tools import itf_path_search, predict_orbit
+from orbit_atlas.orbit_tools import itf_path_search, orbit_quality, predict_orbit
 from orbit_atlas.fetch import DB, missing_message, start_background_fetch
 import json
 
@@ -35,9 +35,10 @@ def describe_catalog() -> dict:
         "database": "ready" if DB.exists() else missing_message(),
         "fields": fields,
         "sky_match": "Offline primary and MPC TNO predictions for X05/W84, and local ITF matching. Use J2000 degrees, UTC midpoints and a radius in arcseconds.",
-        "orbit_tools": "predict_orbit gives the position of any orbit (catalog designation or JSON heliocentric elements) at a UTC time from X05, W84 or the geocenter. itf_path_search searches the local MPC Isolated Tracklet File along that orbit's path between two dates, with a radius that can grow outside the observed arc, and tests each tracklet's motion. sky_match accepts the same orbit input and reports it as supplied_orbit. Leads are not official linkages. Every prediction carries reliability.level (good, weak, unconstrained or unknown) built from the catalog's condition code, arc and sigma fields; when a warning is present, pass it on and never report an unconstrained position as a location.",
+        "orbit_tools": "predict_orbit gives the position of any orbit (catalog designation or JSON heliocentric elements) at a UTC time from X05, W84 or the geocenter. For a designation it uses the JPL orbit, or the MPC solution when that epoch is at least a year closer to the time (solution='primary' or 'mpc' forces one); orbit.solution_note says when it switched. Its observability block gives the solar elongation and says when an object is too close to the Sun to observe. itf_path_search searches the local MPC Isolated Tracklet File along that orbit's path between two dates, with a radius that can grow outside the observed arc, and tests each tracklet's motion. sky_match accepts the same orbit input and reports it as supplied_orbit. Leads are not official linkages. Every prediction carries reliability.level (good, weak, unconstrained or unknown) built from the catalog's condition code, arc and sigma fields, the object's distance from Earth and close approaches since the epoch, and the time from the epoch; unknown means the catalog has no uncertainty for that orbit. When a warning is present, pass it on, and never report an unconstrained position as a location. Sky Match rows carry the same reliability for the solution they were predicted from.",
         "duplicates": "get_object and sky_match results may list possible_duplicates: other records that may be the same body because JPL and MPC have not linked them yet. Evidence 'position' means a short-arc object lies within 60 arcsec (heliocentric) of the other orbit at its observation midpoint; tier A is under 10 arcsec. 'mpc_extended_link' and 'curated' come from MPC. These are candidates, not official identifications. snapshot.possible_duplicate_pairs counts pairs; possible_duplicates_by_evidence counts evidence rows, and a pair can carry two kinds of evidence, so those can sum to more than the pair count. orbit_flags lists MPC solutions that Sky Match ignores.",
         "units": "au, degrees, days, km. JD TDB for epochs. Moon elements are planet-centered. See additional_orbits for frame.",
+        "times": "Give times in UTC, ending in Z (2026-06-01T03:00:00Z). A time without a zone is read as UTC; convert any other offset first.",
         "filters": 'Use exact keys or min_, max_, lt_, gt_ prefixes. Example {"class":"TNO","gt_q_au":50}. Dates YYYY-MM-DD (or YYYY, YYYY-MM). Multiple filters are AND. latest_obs includes MPC. last_obs, arc_days and n_obs use the primary solution only. Null means unknown. The inactive/short-arc lists do not establish novelty.',
         "kinds": [
             "planet",
@@ -68,9 +69,39 @@ def get_object(identifier: str) -> dict:
 @mcp.tool()
 def search_catalog(
     filters: dict, order: str = "id", limit: int = 20, offset: int = 0
-) -> list[dict]:
-    """Filter numeric properties, dates and classes. Prefix a sort field with - for descending. Use describe_catalog first. Max 100 per call. Page using offset."""
-    return search(filters, order, min(limit, 100), offset)
+) -> dict:
+    """Filter numeric properties, dates and classes. Prefix a sort field with - for descending. Use describe_catalog first. Max 100 rows per call; page with offset while has_more is true. Each row carries orbit_quality (good, weak, unconstrained or unknown); unconstrained elements are placeholders. Read notes before answering: they flag placeholder orbits and sparse sort fields."""
+    limit = min(int(limit), 100)
+    rows = search(filters, order, limit + 1, offset)
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    notes = []
+    for row in rows:
+        row["orbit_quality"] = orbit_quality(row)
+    placeholders = sum(r["orbit_quality"] == "unconstrained" for r in rows)
+    if placeholders:
+        notes.append(f"{placeholders} of these {len(rows)} rows have essentially unconstrained orbits "
+                     "(condition code 9, a single night, or a sigma larger than half the value); their "
+                     "elements are placeholders. To rank real orbits, add a filter such as "
+                     '{"max_condition_code": "5"} or report orbit_quality beside each row.')
+    column = (order or "id").removeprefix("-")
+    if column not in ("id", "designation", "name", "kind", "class", "source"):
+        known, total = coverage(filters, column)
+        if total and known < total:
+            notes.append(f"{column} is known for {known:,} of the {total:,} objects matching these filters. "
+                         "Objects without it sort last, so a ranking by it covers only those "
+                         f"{known:,} and can miss the true extremes.")
+    if not rows:
+        for key in ("class", "kind"):
+            value = (filters or {}).get(key)
+            if isinstance(value, str) and value:
+                valid = text_values(key)
+                if value.lower() not in {v.lower() for v in valid}:
+                    notes.append(f"No object has {key} {value!r}. Valid values: {', '.join(valid)}.")
+    out = {"rows": rows, "returned": len(rows), "has_more": has_more, "snapshot_date": snapshot_date()}
+    if notes:
+        out["notes"] = notes
+    return out
 
 
 if __name__ == "__main__":

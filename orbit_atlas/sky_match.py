@@ -34,7 +34,10 @@ UTC_TIME = re.compile(
 def _time(value):
     match = UTC_TIME.fullmatch(value) if isinstance(value, str) else None
     if not match:
-        raise ValueError("Use a UTC midpoint such as 2026-06-01T03:00:00Z.")
+        if isinstance(value, str) and re.search(r"[+-]\d\d:?\d\d$", value.strip()):
+            raise ValueError(f"Times must be UTC: convert {value} to UTC and end it with Z, "
+                             "as in 2026-06-01T03:00:00Z.")
+        raise ValueError(f"Could not read {value!r} as a time. Use a UTC midpoint such as 2026-06-01T03:00:00Z.")
     # Built from the parts: datetime.fromisoformat on Python 3.10 accepts only
     # 3 or 6 fractional digits, and the pattern above allows 1 to 6.
     *parts, fraction = match.groups()
@@ -165,7 +168,7 @@ def _orbit_rows(db):
         SELECT o.id, o.designation, o.name, o.source, o.solution, o.orbit_origin,
                o.arc_days, o.epoch_jd, o.a_au, o.e, o.i_deg, o.node_deg, o.peri_deg,
                o.ma_deg, o.tp_jd, o.period_days, o.last_obs, 'primary' AS solution_kind,
-               (SELECT m.n_oppositions FROM mpc_orbits m WHERE m.id = o.id) AS n_oppositions
+               (SELECT m.n_oppositions FROM mpc_orbits m WHERE m.id = o.id""" + flagged + """) AS n_oppositions
         FROM objects o WHERE o.class = 'TNO'
         UNION ALL
         SELECT o.id, o.designation, o.name, 'MPC', m.ref, 'MPC extended elements',
@@ -234,7 +237,7 @@ def sky_match(
     t = _time(utc)
     code = observatory.strip().upper()
     if code not in SITES:
-        raise ValueError("Choose Rubin (X05) or DECam (W84).")
+        raise ValueError(f"Unsupported observatory {observatory!r}. Sky Match is topocentric: choose Rubin (X05) or DECam (W84).")
     radius, limit = float(radius_arcsec), int(limit)
     if not 0 < radius <= 648000 or not 1 <= limit <= 100:
         raise ValueError("Use a radius in (0, 648000] arcsec and a limit from 1 to 100.")
@@ -307,12 +310,15 @@ def sky_match(
     if second is not None:
         anchors.append((second, t2, code))
     tracklets = search_itf(anchors, itf_waypoints, radius)
+    from orbit_atlas.orbit_tools import compare_orbit, match_reliability, observability, observer as site
+    for m in matches[:limit]:
+        m["reliability"] = match_reliability(m, t)
     supplied = None
     if orbit:
-        from orbit_atlas.orbit_tools import compare_orbit
         supplied = compare_orbit(orbit, first, t, code, radius, second, t2)
     return {
-        "snapshot_utc": snapshot, "observatory": code, "class": "TNO",
+        "snapshot_utc": snapshot, "snapshot_date": snapshot, "observatory": code, "class": "TNO",
+        "observability": observability(first[0], first[1], site(t, code)),
         "model": "Approximate topocentric J2000, two-body with light time",
         "scanned": len(scanned), "skipped": len(scanned)-len(work),
         "solutions_scanned": solutions_scanned, "solutions_skipped": solutions_skipped,

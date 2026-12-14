@@ -18,6 +18,9 @@ The catalog view is one row per body with the fields of objects and extra MPC me
 ## Interpretation
 
 - The primary solution for a small body is the JPL SBDB entry, even when the MPC has later observations. orbit_origin records whether SBDB used its own or an external orbit. Use one coherent solution at a time. SBDB and MPC can share observations.
+- Pluto's `additional_orbits` entry from Horizons is for body 999, Pluto itself, while the SBDB and MPC orbits follow the Pluto–Charon system. Its elements differ (inclination 16.95 against 17.15 to 17.18 degrees) and in testing its positions differed from Horizons' Pluto by about 14 arcseconds. For Pluto's position, use the MPC solution.
+- When an object's MPC solution is flagged in `orbit_flags`, its opposition count and MPC dates are withheld (`mpc_fields_withheld`), because that fit includes another object's observations. Search filters on `n_oppositions` and `latest_obs` still see the raw values for these few objects.
+- Packed MPC designations (K14M69U) are unpacked automatically; `get_object` reports `unpacked_designation`.
 - Orbital lengths are AU, angles degrees, periods and arcs days, diameter km. epoch_jd and tp_jd are Julian dates TDB. a_au is semimajor axis, q_au perihelion for heliocentric orbits, e eccentricity, i_deg inclination, node_deg longitude of ascending node, peri_deg argument of perihelion, ma_deg mean anomaly. Earth MOID is an orbital distance, not a predicted encounter. h_mag is absolute magnitude where supplied. It does not measure diameter.
 - The small-body and planet elements are heliocentric with J2000 ecliptic reference. Moon elements are mean, parent-centered and use different frames. For moons use other_orbits.center, frame and details_json. For the two Puck rows the summary uses the later table entry. The Sun is the reference body and has no orbit here.
 - class is the SBDB class code for small bodies, the parent for planets and moons. TNO means trans-Neptunian object. The five recognized dwarf planets share the same catalog as other bodies. Restrict heliocentric searches to relevant classes or exclude moons and the Sun.
@@ -31,16 +34,22 @@ The catalog view is one row per body with the fields of objects and extra MPC me
 
 ## How far to trust a position
 
-Every `predict_orbit`, `itf_path_search` and supplied-orbit Sky Match result carries `reliability`, built from the catalog's own uncertainty fields:
+Every `predict_orbit`, `itf_path_search` and Sky Match result (each catalog match, and a supplied orbit) carries `reliability`. It combines the catalog's own uncertainty fields with the geometry of the prediction:
 
-- `good`: a well-determined orbit. Positions near the epoch typically agree with JPL Horizons to an arcsecond or better.
-- `weak`: an arc of 30 days or less, a single opposition, condition code 6 to 8, or a sigma above 5% of the value. Expect errors from tens of arcseconds to degrees, growing with time from the observed arc.
-- `unconstrained`: condition code 9, a sigma larger than half the value, or a single night of observations. The position is a placeholder and can be wrong by degrees or more. Use it only as the centre of a wide search, such as `itf_path_search` with a growing radius.
-- `unknown`: a supplied orbit, which carries no uncertainty.
+- `good`: a well-determined orbit, far from Earth, within a few years of its epoch. For distant objects such as TNOs, positions near the epoch typically agree with JPL Horizons within a few arcseconds.
+- `weak`: an arc of 30 days or less, a single opposition, condition code 6 to 8, a sigma above 5% of the value, any near-Earth object (the planets' pull is not modelled), an object within 0.2 AU of Earth, or a prediction more than 20 years from the epoch. Expect errors from tens of arcseconds to degrees.
+- `unconstrained`: condition code 9, a sigma larger than half the value, a single night of observations, an object within 0.05 AU of Earth at that time, or a two-body path that passes within 0.01 AU of Earth between the epoch and that time. The position can be wrong by degrees or more. Use it only as the centre of a wide search, such as `itf_path_search` with a growing radius.
+- `unknown`: a supplied orbit, or a catalog orbit with no condition code and no sigma (about 1,850 bodies, almost all comets, plus Pluto's JPL orbit). Nothing backs the position; confirm it with JPL Horizons.
 
-Results more than 3 years from the orbit epoch also note two-body drift, which can reach tens of arcseconds even for a good orbit. Whenever a result has a `warning`, pass it on. Never quote an `unconstrained` position as where an object is, and quote positions to a precision the reliability supports. For a precise position with a formal uncertainty, use JPL Horizons.
+Predictions more than 3 years from the epoch also note two-body drift. Whenever a result has a `warning`, pass it on. Never quote an `unconstrained` or `unknown` position as where an object is, and quote positions only to the precision the reliability supports. For a precise position with a formal uncertainty, use JPL Horizons.
 
-The same caution applies to rankings. Sorting by `q_au`, `a_au` or other elements surfaces placeholder orbits first: many of the most extreme values belong to condition-code-9 orbits with sigma_q_au in the thousands of AU. Filter on `condition_code` or the sigma fields, or report them beside each result.
+For a designation, `predict_orbit` uses the JPL orbit unless the MPC solution's epoch is at least a year closer to the requested time; then it uses the MPC solution and says so in `orbit.solution_note`. Two-body accuracy depends mostly on time from the epoch, so this matters for stale JPL orbits: Pluto's JPL orbit has a 2016 epoch, and its 2026 MPC solution lands far closer to Horizons. Pass `solution="primary"` or `"mpc"` to force one.
+
+`observability.solar_elongation_deg` gives the angle from the Sun. Below 30 degrees the result notes that the object cannot be observed from the ground at night.
+
+The same caution applies to rankings. Sorting by `q_au`, `a_au` or other elements surfaces placeholder orbits first: many of the most extreme values belong to condition-code-9 orbits with sigma_q_au in the thousands of AU. `search_catalog` marks each row's `orbit_quality` and adds a note when placeholders are present. Filter on `condition_code` (for example `{"max_condition_code": "5"}`) or report the quality beside each result. Sparse fields mislead rankings too: only 13 of 8,483 TNOs have `diameter_km`, so sorting TNOs by diameter misses Pluto, Eris and every other large TNO. `search_catalog` notes how many matching objects have the sort field.
+
+`search_catalog` returns `rows`, `returned`, `has_more` (page with `offset` while it is true), `snapshot_date` and any `notes`.
 
 ## Possible duplicates
 
