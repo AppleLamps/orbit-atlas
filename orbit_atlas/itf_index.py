@@ -12,7 +12,6 @@ import re
 import shutil
 import sqlite3
 from tempfile import NamedTemporaryFile
-from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -228,13 +227,29 @@ def activate(target):
         tmp.unlink(missing_ok=True)
 
 
+class TransportError(OSError):
+    """The network failed while talking to one mirror, so the other mirror may still work."""
+
+
 def _download(url, cache):
+    """Stream url into cache. Only network failures become TransportError; a full disk,
+    an unwritable cache, or a size check that fails is raised as is and never retried."""
     req = Request(url, headers={"User-Agent": "Orbit Atlas/1.0 (public ITF snapshot)"})
-    with urlopen(req, timeout=50) as response, cache.open("wb") as out:
+    try:
+        response = urlopen(req, timeout=50)
+    except OSError as exc:  # URLError, HTTPError, TLS failures and timeouts
+        raise TransportError(f"{url}: {exc}") from exc
+    with response, cache.open("wb") as out:
         source_time = response.headers.get("Last-Modified")
         expected = response.headers.get("Content-Length")
         count = 0
-        while block := response.read(1 << 20):
+        while True:
+            try:
+                block = response.read(1 << 20)
+            except OSError as exc:  # connection reset or read timeout mid-transfer
+                raise TransportError(f"{url}: {exc}") from exc
+            if not block:
+                break
             count += len(block)
             if count > 2 * 1024**3:
                 raise OSError("ITF source exceeded the 2 GiB download cap.")
@@ -244,29 +259,26 @@ def _download(url, cache):
     return source_time
 
 
-def _fallback_after(exc):
-    """Retry on the legacy host only for transport errors, not checksum/size validation."""
-    if isinstance(exc, OSError):
-        msg = exc.args[0] if exc.args else ""
-        if msg == "Incomplete ITF download." or "download cap" in str(msg):
-            return False
-    return isinstance(exc, (URLError, OSError))
+def _attempt(parent, url):
+    cache = _temp(parent, ".txt.gz")
+    try:
+        return cache, _download(url, cache), url
+    except BaseException:
+        cache.unlink(missing_ok=True)
+        raise
 
 
 def fetch(parent):
-    """Download gzip into a temporary file; don't create or touch the live index."""
-    for n, url in enumerate((URL, FALLBACK_URL)):
-        cache = _temp(parent, ".txt.gz")
+    """Download gzip into a temporary file; don't create or touch the live index.
+
+    Tries the primary mirror, then the legacy host after a network failure only."""
+    try:
+        return _attempt(parent, URL)
+    except TransportError as primary:
         try:
-            return cache, _download(url, cache), url
-        except (URLError, OSError) as exc:
-            cache.unlink(missing_ok=True)
-            if n or not _fallback_after(exc):
-                raise
-        except BaseException:
-            cache.unlink(missing_ok=True)
-            raise
-    raise RuntimeError("unreachable")
+            return _attempt(parent, FALLBACK_URL)
+        except TransportError as fallback:
+            raise TransportError(f"ITF download failed from both mirrors. {primary}; {fallback}") from fallback
 
 
 def main():
