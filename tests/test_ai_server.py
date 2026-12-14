@@ -80,6 +80,8 @@ class McpServerTests(unittest.TestCase):
         self.assertNotIn("unconstrained", [r["orbit_quality"] for r in real["rows"]])
         sizes = call("search_catalog", {"filters": {"class": "TNO"}, "order": "-diameter_km", "limit": 5})
         self.assertTrue(any("diameter_km is known for 13 of the 8,483" in n for n in sizes["notes"]))
+        capped = call("search_catalog", {"filters": {"class": "TNO"}, "limit": 150})
+        self.assertTrue(any("capped at 100" in n for n in capped["notes"]))
         nothing = call("search_catalog", {"filters": {"class": "Nonexistent"}})
         self.assertEqual(nothing["rows"], [])
         self.assertIn("Valid values", nothing["notes"][0])

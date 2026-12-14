@@ -281,7 +281,9 @@ def build_rows(c, log=print):
             rows.append((ids[0][0][0], ids[1][0][0], "curated", "MPC", None, None, None, note))
         else:
             log("curated link skipped, designation not unique:", des, other)
-    both = rows + [(b, a, *rest) for a, b, *rest in rows]
+    # dh_mag is the row object's H minus the other's, so it changes sign in the reverse row.
+    both = rows + [(b, a, ev, tier, sep, t, None if dh is None else -dh, note)
+                   for a, b, ev, tier, sep, t, dh, note in rows]
     return both, flags
 
 

@@ -72,9 +72,13 @@ def duplicates_for(c, i):
     return [
         dict(r)
         for r in c.execute(
+            # dh_mag is this object's H minus the other's, from the objects themselves: the
+            # stored v1.0.0 value has one sign for both directions of a pair.
             """select p.other_id as id, o.designation, o.name, p.evidence, p.tier,
-            p.separation_arcsec, p.epoch_jd, p.dh_mag, p.note
-            from possible_duplicates p join objects o on o.id=p.other_id
+            p.separation_arcsec, p.epoch_jd,
+            case when s.h_mag is not null and o.h_mag is not null
+                 then round(s.h_mag - o.h_mag, 2) end as dh_mag, p.note
+            from possible_duplicates p join objects o on o.id=p.other_id join objects s on s.id=p.id
             where p.id=? order by p.tier, p.separation_arcsec nulls first, p.other_id""",
             (i,),
         )
@@ -119,6 +123,9 @@ def record(c, i):
     flags = orbit_flags_for(c, i)
     if flags:
         out["orbit_flags"] = flags
+    naif = [a.split(":", 1)[1] for a in out["aliases"] if a.lower().startswith("naif:")]
+    if naif:
+        out["naif_id"] = int(naif[0]) if naif[0].lstrip("-").isdigit() else naif[0]
     return _withhold_flagged(c, [out])[0]
 
 
@@ -196,6 +203,16 @@ def _date_key(value):
     return f"{int(match[1]) + 100000:06d}{match[2]}"
 
 
+def _column(c, key):
+    """SQL for a catalog column. For objects whose MPC fit is flagged, the MPC-derived
+    columns fall back to JPL values, as records show them."""
+    fallback = {"n_oppositions": "null", "mpc_last_obs": "null", "latest_obs": "last_obs"}
+    if key not in fallback or not _has_table(c, "orbit_flags"):
+        return key
+    return (f"(case when id in (select id from orbit_flags where solution='mpc_alternate') "
+            f"then {fallback[key]} else {key} end)")
+
+
 def _where(c, filters, label=""):
     """SQL conditions and arguments for search filters; None when label matches nothing."""
     cond, args = [], []
@@ -224,11 +241,13 @@ def _where(c, filters, label=""):
             if not math.isfinite(v):
                 raise ValueError(f"{given} needs a finite number")
         if key in dates:
-            cond.append(_date_sql(key) + op + "?")
+            cond.append(_date_sql(_column(c, key)) + op + "?")
             args.append(_date_key(v))
             continue
+        if key == "condition_code" and isinstance(v, (int, float)) and not isinstance(v, bool):
+            v = str(int(v))  # stored as text: "5", so max_condition_code accepts 5 or "5"
         # Text fields compare without regard to case, as lookups do.
-        cond.append(key + op + ("?" if key in numeric else "? collate nocase"))
+        cond.append(_column(c, key) + op + ("?" if key in numeric else "? collate nocase"))
         args.append(v)
     return cond, args
 
@@ -245,8 +264,15 @@ def _withhold_flagged(c, rows):
                 row["n_oppositions"] = None
             if "latest_obs" in row:
                 row["latest_obs"] = row.get("last_obs")
-            row["mpc_fields_withheld"] = ("The MPC solution for this object is flagged in orbit_flags, so "
-                                          "its opposition count and dates are not shown.")
+            if "mpc_last_obs" in row:
+                row["mpc_last_obs"] = None
+            if isinstance(row.get("mpc_orbit"), dict):
+                row["mpc_orbit"]["flagged"] = "fit_includes_other_object: do not use this solution"
+            row["mpc_fields_withheld"] = (
+                "This object's MPC solution was fitted with another object's observations (see "
+                "orbit_flags). The top-level n_oppositions, mpc_last_obs and latest_obs therefore come "
+                "from JPL only. mpc_orbit still shows the flagged MPC solution as published; do not use it, "
+                "and search filters treat these fields the same way.")
     return rows
 
 
@@ -270,7 +296,7 @@ def search(filters=None, order="id", limit=30, offset=0, label=""):
             return []
         cond, args = where
         order_by = (
-            (_date_sql(column) if column in dates else column)
+            (_date_sql(_column(c, column)) if column in dates else _column(c, column))
             + (" desc" if order.startswith("-") else " asc")
             + " nulls last,id"
         )
