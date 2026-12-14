@@ -74,5 +74,66 @@ class FlagRuleTests(unittest.TestCase):
         self.assertFalse(duplicates._fragments("2026 SW11", "2026 SA12"))
 
 
+@unittest.skipIf(duplicates.np is None, "the scan needs NumPy")
+class ScanTests(unittest.TestCase):
+    """duplicates.apply on a small catalog with the released schema."""
+
+    BASE = dict(kind="minor planet", epoch_jd=2460800.5, a_au=44.0, e=0.1, i_deg=10.0,
+                node_deg=100.0, peri_deg=50.0, ma_deg=200.0, h_mag=7.0)
+
+    def setUp(self):
+        self.c = sqlite3.connect(":memory:")
+        with closing(connect()) as live:
+            for name in ("objects", "mpc_orbits", "aliases", "conflicts"):
+                self.c.execute(live.execute("select sql from sqlite_master where name=?",
+                                            (name,)).fetchone()[0])
+
+    def add(self, i, designation, arc, first, last, **change):
+        row = {**self.BASE, **change, "id": i, "designation": designation, "arc_days": arc,
+               "first_obs": first, "last_obs": last}
+        self.c.execute(f"insert into objects({','.join(row)}) values({','.join('?' * len(row))})",
+                       list(row.values()))
+
+    def test_scan_finds_only_real_candidates(self):
+        long_arc, short_arc = ("2010-01-01", "2025-01-01"), ("2025-06-01", "2025-06-06")
+        self.add(1, "OLD", 5479, *long_arc)
+        self.add(2, "NEW", 5, *short_arc, ma_deg=200.001)               # 3 arcsec away: tier A
+        self.add(3, "FAR", 5, *short_arc, ma_deg=230.0)                 # elsewhere on the orbit
+        self.add(4, "BRIGHT", 5, *short_arc, ma_deg=200.002, h_mag=4.0)  # 3 mag brighter
+        self.add(5, "73P-B", 5479, *long_arc, kind="comet", a_au=3.06, e=0.69)
+        self.add(6, "73P-C", 5, *short_arc, kind="comet", a_au=3.06, e=0.69, ma_deg=200.001)
+        # Nearly flat orbits: the node is unreliable, so only the second pass pairs these.
+        self.add(7, "FLAT", 5479, *long_arc, a_au=60.0, i_deg=0.001, node_deg=10.0, peri_deg=90.0)
+        self.add(8, "FLAT2", 5, *short_arc, a_au=60.0, i_deg=0.001, node_deg=40.0, peri_deg=60.0)
+        self.c.execute("insert into conflicts values('NEW2', 1, 3, 'secondary conflicts with primary')")
+        log = []
+        counts = duplicates.apply(self.c, lambda *parts: log.append(" ".join(map(str, parts))))
+        pairs = {(a, b): (evidence, tier) for a, b, evidence, tier in self.c.execute(
+            "select id, other_id, evidence, tier from possible_duplicates")}
+        self.assertEqual(pairs[(1, 2)], ("position", "A"))
+        self.assertEqual(pairs[(2, 1)], ("position", "A"))
+        self.assertEqual(pairs[(7, 8)][0], "position")
+        self.assertEqual(pairs[(1, 3)], ("mpc_extended_link", "MPC"))
+        self.assertEqual(pairs[(3, 1)], ("mpc_extended_link", "MPC"))
+        involved = {i for pair in pairs for i in pair}
+        self.assertNotIn(4, involved)
+        self.assertFalse({5, 6} & involved)
+        self.assertEqual(counts["possible_duplicate_pairs"], 3)
+        self.assertTrue(any("curated link skipped" in str(m) for m in log))
+        sep, note = self.c.execute(
+            "select separation_arcsec, note from possible_duplicates where id=1 and other_id=2").fetchone()
+        self.assertLess(sep, 10)
+        self.assertIn("No overlap", note)  # 2025-06 falls after OLD's last observation
+
+    def test_apply_replaces_previous_results(self):
+        self.add(1, "OLD", 5479, "2010-01-01", "2025-01-01")
+        self.add(2, "NEW", 5, "2025-06-01", "2025-06-06", ma_deg=200.001)
+        duplicates.apply(self.c, lambda *a: None)
+        self.c.execute("update objects set ma_deg=260 where id=2")
+        counts = duplicates.apply(self.c, lambda *a: None)
+        self.assertEqual(counts["possible_duplicate_pairs"], 0)
+        self.assertEqual(self.c.execute("select count(*) from possible_duplicates").fetchone()[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

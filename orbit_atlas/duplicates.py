@@ -59,9 +59,13 @@ def _jd(date):
     """Julian date at 0h UTC for YYYY-MM-DD. Unknown month or day becomes mid-period."""
     if not date:
         return float("nan")
-    date = date.replace("??", "15")
+    parts = date[:10].split("-")
+    if len(parts) == 3 and parts[1] == "??":
+        parts[1:] = ["07", "02"]  # unknown month: the middle of the year
+    elif len(parts) == 3 and parts[2] == "??":
+        parts[2] = "15"
     try:
-        y, m, d = (int(x) for x in date[:10].split("-"))
+        y, m, d = (int(x) for x in parts)
     except ValueError:
         return float("nan")
     if m <= 2:
@@ -123,6 +127,8 @@ def _angle(d):
 
 
 def _cells(A, idx, widths):
+    if not len(idx):
+        return {}  # a pass with no orbits, e.g. none at low inclination
     keys = np.stack([np.floor(A[k][idx] / w).astype(np.int64) for k, w in widths], 1)
     order = np.lexsort(keys.T[::-1])
     keys, idx = keys[order], idx[order]
@@ -144,6 +150,8 @@ def _scan(A, candidates, shorts, widths, use_node):
                 k[2] %= node_bins
             if tuple(k) in cells:
                 near.append(cells[tuple(k)])
+        if not near:
+            continue
         cand = np.unique(np.concatenate(near))
         step = max(1, 2_000_000 // len(cand))
         for i in range(0, len(group), step):

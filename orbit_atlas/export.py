@@ -1,6 +1,7 @@
 """Stream one catalog row per object including aliases to JSON Lines or Parquet."""
 
 import argparse, json
+from contextlib import closing
 from orbit_atlas.atlas import connect
 from pathlib import Path
 
@@ -16,7 +17,11 @@ def rows(c, cl):
 
 
 def run(out, cl):
-    c = connect()
+    with closing(connect()) as c:
+        _write(c, out, cl)
+
+
+def _write(c, out, cl):
     if out.suffix == ".jsonl":
         with out.open("x", encoding="utf-8") as f:
             for x in rows(c, cl):
@@ -50,7 +55,6 @@ def run(out, cl):
                 f.write_table(pa.Table.from_pylist(buf, schema=schema))
     else:
         raise ValueError("Use .parquet or .jsonl")
-    c.close()
 
 
 if __name__ == "__main__":
