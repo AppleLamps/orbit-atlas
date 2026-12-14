@@ -29,7 +29,7 @@ def resolve(c, label):
     label = " ".join(str(label).strip().strip("()").split())
     if not label:
         return []
-    if re.fullmatch(r"(spk|id):-?\d+", label, re.I):
+    if re.fullmatch(r"(spk|id):-?\d{1,18}", label, re.I):
         row = c.execute(
             "select id from objects where id=?", (int(label.split(":")[1]),)
         ).fetchone()
@@ -88,12 +88,18 @@ def duplicates_for(c, i):
 def orbit_flags_for(c, i):
     if not _has_table(c, "orbit_flags"):
         return []
-    return [
+    flags = [
         dict(r)
         for r in c.execute(
             "select solution, flag, note from orbit_flags where id=? order by solution", (i,)
         )
     ]
+    for flag in flags:
+        # The v1.0.0 database ends these notes with a Sky Match remark that only fits TNOs.
+        flag["note"] = (flag["note"] or "").replace(
+            "Sky Match ignores this MPC orbit.",
+            "Do not use this MPC solution. Sky Match skips it, and predictions use the JPL orbit.")
+    return flags
 
 
 def record(c, i):

@@ -49,8 +49,9 @@ class MissingUncertaintyTests(unittest.TestCase):
 
     def test_long_extrapolation_warns_of_degrees(self):
         r = predict_orbit("3D", "2027-01-01T00:00:00Z", "500")
-        self.assertEqual(r["reliability"]["level"], "unknown")
+        self.assertEqual(r["reliability"]["level"], "unconstrained")  # lost since the 1850s
         self.assertGreater(r["reliability"]["years_from_epoch"], 150)
+        self.assertGreater(r["reliability"]["position_error_arcsec_estimate"], 36000)  # over 10 degrees
         self.assertIn("degrees", r["warning"])
 
 

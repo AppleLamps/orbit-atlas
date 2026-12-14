@@ -34,10 +34,13 @@ class ReliabilityTests(unittest.TestCase):
                 self.assertNotIn("warning", r)
 
     def test_two_body_drift_far_from_epoch(self):
+        # Horizons puts Ceres 1.2 degrees from the two-body position in 2036.
         r = predict_orbit("Ceres", "2035-01-01T00:00:00Z", "500")
-        self.assertEqual(r["reliability"]["level"], "good")
-        self.assertGreater(r["reliability"]["years_from_epoch"], 3)
-        self.assertIn("two-body", r["warning"])
+        self.assertEqual(r["reliability"]["level"], "unconstrained")
+        self.assertGreater(r["reliability"]["model_error_arcsec_estimate"], 3600)
+        self.assertIn("two-body model error", r["warning"])
+        near = predict_orbit("Ceres", "2026-12-14T08:00:00Z", "500")["reliability"]
+        self.assertEqual(near["level"], "good")  # half a year from the epoch: tens of arcseconds
 
     def test_supplied_orbit_has_unknown_reliability(self):
         orbit = {"epoch_jd": 2461000.5, "a_au": 44.0, "e": 0.05, "i_deg": 2.0,
