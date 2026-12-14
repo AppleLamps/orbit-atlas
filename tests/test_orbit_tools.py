@@ -111,6 +111,11 @@ class PathSearchTests(unittest.TestCase):
                 self.assertTrue(all(l["status"] == "motion_consistent" for l in r["leads"]))
                 self.assertTrue(all(l["separation_arcsec"] < 0.5 for l in r["leads"]))
                 self.assertEqual(r["motion_inconsistent_excluded"], 1)
+                # Tracklet counts add up: every candidate tracklet is a lead or was excluded.
+                self.assertEqual(r["candidate_tracklets"], r["lead_count"] + r["motion_inconsistent_excluded"])
+                self.assertGreaterEqual(r["candidate_observations"], r["candidate_tracklets"])
+                self.assertNotIn("candidates_in_radius", r)
+                self.assertEqual(r["reliability"]["level"], "good")
                 both = ot.itf_path_search("486958", "2020-04-25", "2020-05-10", radius_arcsec=5,
                                           include_inconsistent=True)
                 self.assertIn("decoy", [l["tracklet"] for l in both["leads"]])

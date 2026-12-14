@@ -245,7 +245,7 @@ def _mpc_link_rows(c):
             flags.append((excluded, "mpc_alternate", "fit_includes_other_object",
                           f"The MPC extended-file orbit for {x[0]} uses {x[4]} observations "
                           f"spanning {x[5] or x[6]}, which include the observations of {r[0]}. "
-                          f"JPL fits {x[0]} with {x[1]}. Sky Match ignores this MPC orbit."))
+                          f"JPL fits {x[0]} with {x[1]}. Do not use this MPC solution. Sky Match skips it, and predictions use the JPL orbit."))
     return pairs, flags
 
 

@@ -165,7 +165,7 @@ def _orbit_rows(db):
         SELECT o.id, o.designation, o.name, o.source, o.solution, o.orbit_origin,
                o.arc_days, o.epoch_jd, o.a_au, o.e, o.i_deg, o.node_deg, o.peri_deg,
                o.ma_deg, o.tp_jd, o.period_days, o.last_obs, 'primary' AS solution_kind,
-               NULL AS n_oppositions
+               (SELECT m.n_oppositions FROM mpc_orbits m WHERE m.id = o.id) AS n_oppositions
         FROM objects o WHERE o.class = 'TNO'
         UNION ALL
         SELECT o.id, o.designation, o.name, 'MPC', m.ref, 'MPC extended elements',
@@ -199,7 +199,9 @@ def _orbit_prediction(row, first, observer, second, start, end, observed, hours,
     )}
     item.update(ra_deg=predicted[0], dec_deg=predicted[1], separation_arcsec=sep,
                 motion=_motion(offset, hours), score_arcsec=sep,
-                short_arc=None if arc is None else arc <= 30,
+                # MPC lists no arc length, but an orbit seen at two or more oppositions spans far more than 30 days.
+                short_arc=(arc <= 30 if arc is not None
+                           else False if (row["n_oppositions"] or 0) >= 2 else None),
                 within_first_radius=sep <= radius,
                 status="catalog_orbit_candidate" if sep <= radius else "outside_first_radius")
     if second is not None:
@@ -318,6 +320,11 @@ def sky_match(
         "total": len(matches), "catalog_status": (
             "catalog_orbit_candidates" if matches else "no_catalog_match_in_search"
         ),
+        **({} if matches else {"note": (
+            "No cataloged TNO orbit falls within the radius. This does not establish a discovery: "
+            "the catalog is a snapshot, Sky Match covers TNOs only with two-body orbits, and the object "
+            "may be a known body outside that set. Check MPChecker or SkyBoT and the MPC before "
+            "reporting it as new.")}),
         "observed_motion": _motion(observed, hours) if second else None,
         "matches": matches[:limit], "itf": tracklets, "supplied_orbit": supplied,
     }

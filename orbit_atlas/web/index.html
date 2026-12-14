@@ -383,7 +383,8 @@ function showSupplied(o,paired){
   el.hidden=false;
   el.textContent='Your orbit ('+(o.orbit.label||'supplied')+'): predicted '+o.ra_deg.toFixed(6)+'°, '+o.dec_deg.toFixed(6)+
     '° · separation '+o.separation_arcsec.toFixed(2)+'″'+(paired?' / '+o.separation2_arcsec.toFixed(2)+'″ · motion error '+o.motion_error_arcsec_h.toFixed(3)+' ″/h':'')+
-    ' · motion '+motionText(o.motion)+' ″/h · Δ '+o.delta_au.toFixed(2)+' au'+(o.within_first_radius?'':' · outside the radius');
+    ' · motion '+motionText(o.motion)+' ″/h · Δ '+o.delta_au.toFixed(2)+' au'+(o.within_first_radius?'':' · outside the radius')+
+    (o.reliability&&o.reliability.warning?' · Reliability: '+o.reliability.level+'. '+o.reliability.warning:'');
 }
 function displayMatches(data){
   showSupplied(data.supplied_orbit,!!data.observed_motion);
@@ -432,7 +433,7 @@ $('pathForm').onsubmit=async e=>{
     const response=await fetch('/itf-path?'+params),data=await response.json();
     if(!response.ok){$('pathStatus').textContent=data.error;return}
     if(data.status!=='searched'){$('pathStatus').textContent=data.message;return}
-    $('pathStatus').textContent=data.lead_count+' lead'+(data.lead_count===1?'':'s')+' · '+data.candidates_in_radius+' positions within the radius · '+
+    $('pathStatus').textContent=data.lead_count+' lead'+(data.lead_count===1?'':'s')+' · '+data.candidate_tracklets+' tracklets within the radius · '+
       data.motion_inconsistent_excluded+' tracklets excluded for wrong motion · Snapshot '+(data.snapshot.source_modified||data.snapshot.indexed_utc)+'. '+data.message;
     const label={motion_consistent:'Motion matches',motion_unverified:'Motion not tested',motion_inconsistent:'Motion does not match'};
     for(const l of data.leads){
