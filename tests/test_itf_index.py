@@ -1,5 +1,6 @@
 """Parsing and building the local MPC Isolated Tracklet File index."""
 
+import errno
 import gzip
 import io
 import json
@@ -10,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 
 from orbit_atlas import itf_index as itf
 
@@ -105,6 +107,7 @@ class BuildTests(unittest.TestCase):
         lines = [mpc(track="a", when="2020 05 02.5"), b"header text", mpc(track="b", when="2020 05 01.5"),
                  mpc(note="s")]
         meta = self.build(lines)
+        self.assertEqual(meta["source_url"], itf.URL)
         self.assertEqual((meta["observations"], meta["unindexed_lines"]), (2, 2))
         self.assertEqual((meta["first_utc"], meta["last_utc"]), ("2020-05-01T12:00:00Z", "2020-05-02T12:00:00Z"))
         with closing(itf.connect(self.db)) as c:
@@ -187,8 +190,112 @@ class DownloadTests(unittest.TestCase):
             headers = {"Content-Length": "5", "Last-Modified": "Sun, 13 Dec 2026 00:00:00 GMT"}
 
         with TemporaryDirectory() as root, patch.object(itf, "urlopen", return_value=Response(b"bytes")):
-            path, stamp = itf.fetch(Path(root))
-            self.assertEqual((path.read_bytes(), stamp), (b"bytes", "Sun, 13 Dec 2026 00:00:00 GMT"))
+            path, stamp, origin = itf.fetch(Path(root))
+            self.assertEqual((path.read_bytes(), stamp, origin),
+                             (b"bytes", "Sun, 13 Dec 2026 00:00:00 GMT", itf.URL))
+
+    def test_primary_url(self):
+        self.assertEqual(itf.URL, "https://data.minorplanetcenter.net/iau/ITF/itf.txt.gz")
+
+    def test_falls_back_when_primary_fails(self):
+        class Response(io.BytesIO):
+            headers = {"Content-Length": "5", "Last-Modified": "Sun, 13 Dec 2026 00:00:00 GMT"}
+
+        calls = []
+
+        def urlopen(req, timeout=50):
+            calls.append(req.full_url)
+            if req.full_url == itf.URL:
+                raise OSError("TLS handshake failed")
+            return Response(b"bytes")
+
+        with TemporaryDirectory() as root, patch.object(itf, "urlopen", side_effect=urlopen):
+            path, stamp, origin = itf.fetch(Path(root))
+            self.assertEqual(calls, [itf.URL, itf.FALLBACK_URL])
+            self.assertEqual((path.read_bytes(), stamp, origin),
+                             (b"bytes", "Sun, 13 Dec 2026 00:00:00 GMT", itf.FALLBACK_URL))
+
+
+    def test_disk_full_does_not_try_the_other_mirror(self):
+        class Response(io.BytesIO):
+            headers = {"Content-Length": "5"}
+
+        class FullDisk(io.BytesIO):
+            def write(self, data):
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+        calls = []
+
+        def urlopen(req, timeout=50):
+            calls.append(req.full_url)
+            return Response(b"bytes")
+
+        real_open = Path.open
+
+        def open_cache(path, mode="r", *a, **kw):
+            return FullDisk() if path.name.startswith(".atlas-itf-") and "w" in mode else real_open(path, mode, *a, **kw)
+
+        with TemporaryDirectory() as root, patch.object(itf, "urlopen", side_effect=urlopen), \
+                patch.object(Path, "open", open_cache):
+            with self.assertRaises(OSError) as caught:
+                itf.fetch(Path(root))
+            self.assertEqual(caught.exception.errno, errno.ENOSPC)
+            self.assertNotIsInstance(caught.exception, itf.TransportError)
+            self.assertEqual(calls, [itf.URL])
+            self.assertEqual(list(Path(root).iterdir()), [])
+
+    def test_incomplete_download_does_not_try_the_other_mirror(self):
+        class Response(io.BytesIO):
+            headers = {"Content-Length": "999"}
+
+        calls = []
+
+        def urlopen(req, timeout=50):
+            calls.append(req.full_url)
+            return Response(b"short")
+
+        with TemporaryDirectory() as root, patch.object(itf, "urlopen", side_effect=urlopen):
+            with self.assertRaisesRegex(OSError, "Incomplete ITF download"):
+                itf.fetch(Path(root))
+            self.assertEqual(calls, [itf.URL])
+
+    def test_falls_back_after_connection_reset_mid_transfer(self):
+        class Dropped(io.BytesIO):
+            headers = {"Content-Length": "5"}
+
+            def read(self, *a):
+                raise ConnectionResetError("reset by peer")
+
+        class Response(io.BytesIO):
+            headers = {"Content-Length": "5"}
+
+        def urlopen(req, timeout=50):
+            return Dropped() if req.full_url == itf.URL else Response(b"bytes")
+
+        with TemporaryDirectory() as root, patch.object(itf, "urlopen", side_effect=urlopen):
+            path, _, origin = itf.fetch(Path(root))
+            self.assertEqual((path.read_bytes(), origin), (b"bytes", itf.FALLBACK_URL))
+            self.assertEqual(sorted(Path(root).iterdir()), [path])
+
+    def test_both_mirrors_failing_reports_both_errors(self):
+        def urlopen(req, timeout=50):
+            if req.full_url == itf.URL:
+                raise URLError("TLS handshake failed")
+            raise HTTPError(req.full_url, 503, "Service Unavailable", {}, None)
+
+        with TemporaryDirectory() as root, patch.object(itf, "urlopen", side_effect=urlopen):
+            with self.assertRaises(itf.TransportError) as caught:
+                itf.fetch(Path(root))
+            self.assertEqual(list(Path(root).iterdir()), [])
+        message = str(caught.exception)
+        self.assertIn("TLS handshake failed", message)
+        self.assertIn("503", message)
+        chain, exc = [], caught.exception
+        while exc is not None:
+            chain.append(exc)
+            exc = exc.__cause__ or exc.__context__
+        self.assertTrue(any(isinstance(e, URLError) and "TLS handshake" in str(e) for e in chain))
+        self.assertTrue(any(isinstance(e, HTTPError) for e in chain))
 
 
 if __name__ == "__main__":

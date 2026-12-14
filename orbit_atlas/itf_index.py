@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 CONFIG = DATA / "itf-location.json"
 LEGACY_CONFIG = ROOT / "itf-location.json"
-URL = "https://minorplanetcenter.net/iau/ITF/itf.txt.gz"
+URL = "https://data.minorplanetcenter.net/iau/ITF/itf.txt.gz"
+FALLBACK_URL = "https://minorplanetcenter.net/iau/ITF/itf.txt.gz"
 EPOCH = date(1970, 1, 1).toordinal()
 MICRODAY = 86_400_000_000
 VERSION = 1
@@ -226,26 +227,58 @@ def activate(target):
         tmp.unlink(missing_ok=True)
 
 
-def fetch(parent):
-    """Download gzip into a temporary file; don't create or touch the live index."""
+class TransportError(OSError):
+    """The network failed while talking to one mirror, so the other mirror may still work."""
+
+
+def _download(url, cache):
+    """Stream url into cache. Only network failures become TransportError; a full disk,
+    an unwritable cache, or a size check that fails is raised as is and never retried."""
+    req = Request(url, headers={"User-Agent": "Orbit Atlas/1.0 (public ITF snapshot)"})
+    try:
+        response = urlopen(req, timeout=50)
+    except OSError as exc:  # URLError, HTTPError, TLS failures and timeouts
+        raise TransportError(f"{url}: {exc}") from exc
+    with response, cache.open("wb") as out:
+        source_time = response.headers.get("Last-Modified")
+        expected = response.headers.get("Content-Length")
+        count = 0
+        while True:
+            try:
+                block = response.read(1 << 20)
+            except OSError as exc:  # connection reset or read timeout mid-transfer
+                raise TransportError(f"{url}: {exc}") from exc
+            if not block:
+                break
+            count += len(block)
+            if count > 2 * 1024**3:
+                raise OSError("ITF source exceeded the 2 GiB download cap.")
+            out.write(block)
+        if expected and count != int(expected):
+            raise OSError("Incomplete ITF download.")
+    return source_time
+
+
+def _attempt(parent, url):
     cache = _temp(parent, ".txt.gz")
     try:
-        req = Request(URL, headers={"User-Agent": "Orbit Atlas/1.0 (public ITF snapshot)"})
-        with urlopen(req, timeout=50) as response, cache.open("wb") as out:
-            source_time = response.headers.get("Last-Modified")
-            expected = response.headers.get("Content-Length")
-            count = 0
-            while block := response.read(1 << 20):
-                count += len(block)
-                if count > 2 * 1024**3:
-                    raise OSError("ITF source exceeded the 2 GiB download cap.")
-                out.write(block)
-            if expected and count != int(expected):
-                raise OSError("Incomplete ITF download.")
+        return cache, _download(url, cache), url
     except BaseException:
         cache.unlink(missing_ok=True)
         raise
-    return cache, source_time
+
+
+def fetch(parent):
+    """Download gzip into a temporary file; don't create or touch the live index.
+
+    Tries the primary mirror, then the legacy host after a network failure only."""
+    try:
+        return _attempt(parent, URL)
+    except TransportError as primary:
+        try:
+            return _attempt(parent, FALLBACK_URL)
+        except TransportError as fallback:
+            raise TransportError(f"ITF download failed from both mirrors. {primary}; {fallback}") from fallback
 
 
 def main():
@@ -278,11 +311,11 @@ def main():
     downloaded = None
     try:
         if args.source:
-            source, stamp = args.source, args.last_modified
+            source, stamp, origin = args.source, args.last_modified, URL
         else:
-            source, stamp = fetch(target.parent)
+            source, stamp, origin = fetch(target.parent)
             downloaded = source
-        result = build(source, target, source_time=stamp)
+        result = build(source, target, source_time=stamp, origin=origin)
         if args.activate:
             activate(target)
         print(json.dumps(result, indent=2), flush=True)
