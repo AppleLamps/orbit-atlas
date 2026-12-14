@@ -422,7 +422,7 @@ function displayMatches(data){
     add(tr,'td',o.arc_days==null?'Unknown':fmt(o.arc_days));
     if(o.short_arc)add(obj,'small','Short arc').className='caution';
     if(o.reliability&&o.reliability.level!=='good')add(obj,'small','Orbit reliability: '+o.reliability.level+(o.reliability.position_error_arcsec_estimate?' (est. error '+fmt(o.reliability.position_error_arcsec_estimate)+'″)':'')).className='caution';
-    for(const d of o.possible_duplicates||[])add(obj,'small','May be the same object as '+(d.name||d.designation)+(d.in_results?' (also listed)':'')).className='caution';
+    for(const d of (o.possible_duplicates||[]).filter((d,i,a)=>a.findIndex(x=>x.id===d.id)===i))add(obj,'small','May be the same object as '+(d.name||d.designation)+(d.in_results?' (also listed)':'')).className='caution';
     for(const cell of tr.cells)cell.dataset.label=headers[cell.cellIndex].textContent;
   }
   $('skyResults').hidden=!data.matches.length;

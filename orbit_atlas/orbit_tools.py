@@ -56,6 +56,7 @@ def _date(value):
         raise ValueError(f"arc dates must be YYYY-MM-DD, not {value!r}.") from None
 
 
+SUN_RADIUS_AU = 0.00465
 ORBIT_KEYS = {"epoch_jd", "a_au", "q_au", "e", "i_deg", "node_deg", "peri_deg", "ma_deg", "tp_jd", "label", "arc"}
 FRAME_KEYS = {"frame", "center", "centre", "origin", "reference_frame", "ref_frame", "coordinate_frame",
               "coordinates", "plane", "system"}
@@ -103,8 +104,11 @@ def parse_orbit(orbit, solution="primary", near_jd=None):
         a = q / (1 - e)
     if a is None or a <= 0:
         raise ValueError("Supply a_au or q_au greater than zero.")
-    if a * (1 - e) < 0.001:
-        raise ValueError(f"These elements put perihelion at {a * (1 - e):.2g} AU, inside the Sun. "
+    if a * (1 + e) < SUN_RADIUS_AU:
+        raise ValueError(f"These elements put the whole orbit inside the Sun (aphelion {a * (1 + e):.2g} AU; "
+                         f"the Sun's radius is {SUN_RADIUS_AU} AU). Check a_au, q_au and e.")
+    if a * (1 - e) < 0.001:  # closer than any catalogued sungrazer
+        raise ValueError(f"These elements put perihelion at {a * (1 - e):.2g} AU, deep inside the Sun. "
                          "Check a_au, q_au and e.")
     epoch = _number(orbit, "epoch_jd")
     if not 2000000 <= epoch <= 3000000:
@@ -135,6 +139,9 @@ def parse_orbit(orbit, solution="primary", near_jd=None):
     ignored = sorted(set(orbit) - ORBIT_KEYS - FRAME_KEYS)
     if ignored:
         out["ignored_keys"] = ignored
+    if a * (1 - e) < SUN_RADIUS_AU:
+        out["orbit_note"] = (f"Perihelion ({a * (1 - e):.2g} AU) lies inside the Sun (radius {SUN_RADIUS_AU} "
+                             "AU): a body on this orbit does not survive perihelion.")
     arc = orbit.get("arc")
     if arc:
         if not (isinstance(arc, (list, tuple)) and len(arc) == 2):
@@ -363,23 +370,41 @@ def uncertainty_estimate(orb, jds):
     The dominant error away from the observations is drift along the orbit from the
     uncertainty in mean motion: 1.5 * (sigma_a / a) * n * (time since observed), scaled by
     r / delta to an angle on the sky. The time is floored at 0.25 years. It omits the
-    mean-anomaly uncertainty, so treat it as an order of magnitude. None without sigma_a."""
+    mean-anomaly uncertainty, so treat it as an order of magnitude.
+
+    Without sigma_a it falls back on the condition code, which is defined by the in-orbit
+    longitude runoff in arcsec per decade: code U spans 648000^((U-1)/9) to 648000^(U/9).
+    The class midpoint over the time since observed stands in for 3 sigma. That fallback is
+    coarser and leans high: against Horizons' 3-sigma for 398 predictions its median was 1.8
+    times Horizons, within a factor of 3 for 60% and a factor of 10 for 87%.
+    Returns None when neither is available (a supplied orbit)."""
+    return _orbit_uncertainty(orb, jds)[0]
+
+
+def _orbit_uncertainty(orb, jds):
+    """(1-sigma arcsec or None, source) where source is sigma_a_au, condition_code or None."""
     q = orb.get("quality") or {}
     sigma_a = q.get("sigma_a_au")
-    if not sigma_a or not orb.get("a_au") or not orb.get("period_days"):
-        return None
+    code = str(q["condition_code"]) if q.get("condition_code") is not None else ""
+    source = ("sigma_a_au" if sigma_a and orb.get("a_au") and orb.get("period_days")
+              else "condition_code" if code.isdigit() else None)
+    if source is None:
+        return None, None
     worst = 0.0
     for jd in jds:
         gap = _years_since_observed(orb, jd)
         if gap is None:
-            return None
+            return None, None
         helio = _helio_eq(orb, jd)
         r = sqrt(sum(x * x for x in helio))
         delta = dist(helio, _earth(jd)) if EARTH_FIRST_JD <= jd < EARTH_LAST_JD - 4 else r
-        n_deg_year = 360.0 / (orb["period_days"] / 365.25)
-        drift_deg = 1.5 * sigma_a / orb["a_au"] * n_deg_year * max(gap, 0.25)
-        worst = max(worst, drift_deg * 3600 * r / max(delta, 1e-6))
-    return worst
+        if source == "sigma_a_au":
+            n_deg_year = 360.0 / (orb["period_days"] / 365.25)
+            drift = 1.5 * sigma_a / orb["a_au"] * n_deg_year * max(gap, 0.25) * 3600
+        else:
+            drift = 648000 ** ((int(code) - 0.5) / 9) * max(gap, 0.25) / 10 / 3
+        worst = max(worst, drift * r / max(delta, 1e-6))
+    return worst, source
 
 
 MAX_ARCSEC = 648000.0  # 180 degrees: no two points on the sky are farther apart
@@ -448,7 +473,7 @@ def reliability(orb, times):
             "between the orbit epoch and this time; a real encounter that close changes the orbit")
 
     # 2. Orbit-fit uncertainty, grown over the time since the object was last observed.
-    sigma = uncertainty_estimate(orb, jds)
+    sigma, sigma_source = _orbit_uncertainty(orb, jds)
     three = None if sigma is None else min(3 * sigma, MAX_ARCSEC)
     gap = max((g for g in (_years_since_observed(orb, jd) for jd in jds) if g is not None), default=None)
     if three is not None and three > 60:
@@ -461,9 +486,18 @@ def reliability(orb, times):
         (hard if model > 3600 else soft).append(
             f"two-body model error about {_size(model)} at {years_epoch:.1f} years from the orbit epoch "
             "(the planets' pull is not modelled)")
-    total = min(hypot(three or 0.0, model), MAX_ARCSEC)
+    # Without an orbit uncertainty the model error is only a lower bound, so no total is given.
+    total = None if three is None else min(hypot(three, model), MAX_ARCSEC)
+    floor = model if total is None else total
+    if three is None and level != "unknown":
+        soft.append("the orbit uncertainty cannot be estimated (no observation dates on record)")
+    # Each part can sit under a threshold while the two together cross it.
+    if total is not None and total > 3600 and max(three, model) <= 3600:
+        hard.append(f"orbit uncertainty and model error together about {_size(total)}")
+    elif total is not None and total > 60 and max(three, model) <= 60:
+        soft.append(f"orbit uncertainty and model error together about {_size(total)}")
 
-    if hard and (level != "unknown" or total > 3600 or near_now < 0.05 or (closest and closest["distance_au"] < 0.01)):
+    if hard and (level != "unknown" or floor > 3600 or near_now < 0.05 or (closest and closest["distance_au"] < 0.01)):
         level = "unconstrained"
     elif soft and level == "good":
         level = "weak"
@@ -472,16 +506,21 @@ def reliability(orb, times):
         soft.append(f"{outside:.1f} years outside the observed arc")
 
     reasons = hard + soft
-    expect = f"errors of about {_size(total)}" if total > 60 else "errors of tens of arcseconds or more"
     warning = None
     if level == "unconstrained":
         warning = ("This position is essentially unconstrained (" + "; ".join(reasons) + "). It can be "
                    "wrong by degrees or more. Use it only as the centre of a wide search, never as a location.")
     elif level == "unknown":
-        warning = ("There is no uncertainty information for this orbit (" + "; ".join(reasons) + "), so the "
-                   f"position is only as good as the elements. Expect {expect}, and confirm with JPL Horizons.")
+        adds = f"about {_size(model)}" if model >= 1 else "under 1 arcsecond"
+        warning = ("There is no uncertainty information for this orbit (" + "; ".join(reasons) + "), so its "
+                   f"position error cannot be estimated. The two-body model alone adds {adds}; "
+                   "the error from the elements themselves is unknown and may be far larger. Confirm with "
+                   "JPL Horizons.")
     elif level == "weak":
-        warning = (f"Treat this position as approximate ({'; '.join(reasons)}). Expect {expect}; "
+        expect = (f"Expect errors of about {_size(total)}" if total is not None and total > 60 else
+                  f"The estimated error is about {_size(floor)}, but an orbit this weakly determined can be "
+                  "off by much more")
+        warning = (f"Treat this position as approximate ({'; '.join(reasons)}). {expect}; "
                    "confirm with JPL Horizons, which reports the uncertainty.")
     detail = dict(orb.get("quality") or {})
     detail.pop("q_au", None)
@@ -491,6 +530,7 @@ def reliability(orb, times):
     out = {"level": level, "reasons": reasons, "warning": warning,
            "position_error_arcsec_estimate": rounded(total),
            "uncertainty_3sigma_arcsec_estimate": rounded(three),
+           "uncertainty_source": sigma_source,
            "model_error_arcsec_estimate": rounded(model),
            "years_from_epoch": round(years_epoch, 2),
            "years_outside_observed_arc": None if outside is None else round(outside, 2),
@@ -596,10 +636,10 @@ def _rate(orb, t, code):
     return east, north
 
 
-def predict_orbit(orbit: str, utc: str, observatory: str = "500", solution: str = "auto") -> dict:
+def predict_orbit(orbit: str | dict, utc: str, observatory: str = "500", solution: str = "auto") -> dict:
     """Predict where any orbit appears at a UTC time. orbit is a catalog designation or JSON
-    elements (heliocentric J2000 ecliptic: epoch_jd, a_au or q_au, e < 1, i_deg, node_deg,
-    peri_deg, ma_deg or tp_jd). observatory is X05, W84 or 500 (geocenter). Two-body with light time.
+    elements, as an object or as text (heliocentric J2000 ecliptic: epoch_jd, a_au or q_au,
+    e < 1, i_deg, node_deg, peri_deg, ma_deg or tp_jd). observatory is X05, W84 or 500 (geocenter). Two-body with light time.
     For a designation, solution is auto (the JPL orbit, or the MPC solution when its epoch is at
     least a year closer to utc), primary or mpc. utc takes a full UTC time or a bare date (read as
     00:00 UTC). Observatory codes ignore case. The result's reliability says how far to trust it
@@ -630,7 +670,7 @@ def predict_orbit(orbit: str, utc: str, observatory: str = "500", solution: str 
         if twins:
             out["possible_duplicates"] = [{k: d[k] for k in ("designation", "name", "evidence", "tier",
                                                               "separation_arcsec")} for d in twins]
-            names = ", ".join(d["name"] or d["designation"] for d in twins[:3])
+            names = ", ".join(dict.fromkeys(d["name"] or d["designation"] for d in twins))
             out["duplicate_note"] = (f"This record may be the same body as {names}. If it is, that record's "
                                      "orbit may be better determined: run predict_orbit on it and compare "
                                      "the reliability.")
@@ -641,7 +681,8 @@ def predict_orbit(orbit: str, utc: str, observatory: str = "500", solution: str 
 
 def _summary(orb):
     keys = ("label", "designation", "id", "source", "solution", "solution_note", "epoch_jd", "a_au", "e",
-            "i_deg", "node_deg", "peri_deg", "ma_deg", "tp_jd", "first_obs", "last_obs", "ignored_keys")
+            "i_deg", "node_deg", "peri_deg", "ma_deg", "tp_jd", "first_obs", "last_obs", "ignored_keys",
+            "orbit_note")
     return {k: orb.get(k) for k in keys if orb.get(k) is not None}
 
 
@@ -653,7 +694,8 @@ def match_reliability(match, t):
     except ValueError as exc:
         return {"level": "unknown", "reasons": [str(exc)], "warning": None}
     keep = ("level", "reasons", "warning", "position_error_arcsec_estimate",
-            "uncertainty_3sigma_arcsec_estimate", "model_error_arcsec_estimate", "condition_code",
+            "uncertainty_3sigma_arcsec_estimate", "uncertainty_source", "model_error_arcsec_estimate",
+            "condition_code",
             "years_from_epoch", "years_outside_observed_arc", "earth_distance_au")
     return {k: rel.get(k) for k in keep}
 
@@ -729,7 +771,7 @@ def _connect_itf(path):
     return c
 
 
-def itf_path_search(orbit: str, start: str, end: str, radius_arcsec: float = 30,
+def itf_path_search(orbit: str | dict, start: str, end: str, radius_arcsec: float = 30,
                     growth_arcsec_per_day: float = 0.0, max_radius_arcsec: float = 1800,
                     limit: int = 50, include_inconsistent: bool = False) -> dict:
     """Search the local MPC Isolated Tracklet File along an orbit's predicted path between two

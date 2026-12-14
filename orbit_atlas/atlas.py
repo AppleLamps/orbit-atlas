@@ -95,11 +95,16 @@ def orbit_flags_for(c, i):
         )
     ]
     for flag in flags:
-        # The v1.0.0 database ends these notes with a Sky Match remark that only fits TNOs.
-        flag["note"] = (flag["note"] or "").replace(
-            "Sky Match ignores this MPC orbit.",
-            "Do not use this MPC solution. Sky Match skips it, and predictions use the JPL orbit.")
+        flag["note"] = flag_note(flag["note"])
     return flags
+
+
+def flag_note(text):
+    """An orbit_flags note as shown to users. The v1.0.0 database ends these notes with a
+    Sky Match remark that only fits TNOs."""
+    return (text or "").replace(
+        "Sky Match ignores this MPC orbit.",
+        "Do not use this MPC solution. Sky Match skips it, and predictions use the JPL orbit.")
 
 
 def record(c, i):

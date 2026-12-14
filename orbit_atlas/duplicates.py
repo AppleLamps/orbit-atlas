@@ -335,6 +335,7 @@ def main():
             " order by p.tier, p.separation_arcsec"
         for row in c.execute(q, (a.tier.upper(),) if a.tier else ()):
             print(" | ".join("" if v is None else str(v) for v in row))
+        c.close()
         return
     c = sqlite3.connect(db)
     counts = apply(c)

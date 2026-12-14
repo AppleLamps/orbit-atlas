@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import struct
 
-from orbit_atlas.atlas import _has_table, connect, duplicates_for
+from orbit_atlas.atlas import _has_table, connect, duplicates_for, flag_note
 
 EARTH_BIN = Path(__file__).resolve().parent.parent / "data" / "earth.bin"
 
@@ -183,10 +183,13 @@ def _orbit_rows(db):
 def _excluded_solutions(db):
     if not _has_table(db, "orbit_flags"):
         return []
-    return [dict(r) for r in db.execute("""
+    rows = [dict(r) for r in db.execute("""
         SELECT f.id, o.designation, f.solution, f.flag, f.note
         FROM orbit_flags f JOIN objects o ON o.id = f.id
         WHERE o.class = 'TNO' AND f.solution = 'mpc_alternate' ORDER BY f.id""")]
+    for row in rows:
+        row["note"] = flag_note(row["note"])
+    return rows
 
 
 def _orbit_prediction(row, first, observer, second, start, end, observed, hours, radius):
@@ -221,7 +224,7 @@ def _orbit_prediction(row, first, observer, second, start, end, observed, hours,
 def sky_match(
     ra_deg: float, dec_deg: float, utc: str, observatory: str, radius_arcsec: float,
     ra2_deg: float | None = None, dec2_deg: float | None = None, utc2: str | None = None,
-    limit: int = 30, itf_waypoints: str | None = None, orbit: str | None = None,
+    limit: int = 30, itf_waypoints: str | None = None, orbit: str | dict | None = None,
 ) -> dict:
     """Check primary and MPC TNO orbits and the local ITF. Specify decimal-degree
     positions, UTC midpoints, X05 or W84 and a first-position radius in arcseconds.
@@ -231,8 +234,8 @@ def sky_match(
     separation smaller than that estimate as agreement, never as precision.
     Supply a second exposure at the same station to compare motion. Optional ITF
     waypoints use CSV lines UTC,station,RA,Dec[,east_arcsec_h,north_arcsec_h].
-    Optional orbit (any catalog designation or JSON heliocentric elements) is also
-    predicted at the exposures and reported as supplied_orbit.
+    Optional orbit (any catalog designation, or JSON heliocentric elements as an object or
+    as text) is also predicted at the exposures and reported as supplied_orbit.
     A missing or unmatched prediction is not evidence of discovery.
     """
     from orbit_atlas.itf_query import search_itf

@@ -13,7 +13,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mcp.server.fastmcp import FastMCP
-from orbit_atlas.atlas import coverage, lookup, search, fields, snapshot_date, text_values, DATA
+from orbit_atlas.atlas import (coverage, lookup, search, fields, snapshot_date, text_values, DATA,
+                               _date_key, dates, numeric)
 from orbit_atlas.sky_match import sky_match
 from orbit_atlas.orbit_tools import itf_path_search, orbit_quality, predict_orbit
 from orbit_atlas.fetch import DB, missing_message, start_background_fetch
@@ -35,7 +36,7 @@ def describe_catalog() -> dict:
         "database": "ready" if DB.exists() else missing_message(),
         "fields": fields,
         "sky_match": "Offline primary and MPC TNO predictions for X05/W84, and local ITF matching. Use J2000 degrees, UTC midpoints and a radius in arcseconds.",
-        "orbit_tools": "predict_orbit gives the position of any orbit (catalog designation or JSON heliocentric elements) at a UTC time from X05, W84 or the geocenter. For a designation it uses the JPL orbit, or the MPC solution when that epoch is at least a year closer to the time (solution='primary' or 'mpc' forces one); orbit.solution_note says when it switched. Its observability block gives the solar elongation and says when an object is too close to the Sun to observe. itf_path_search searches the local MPC Isolated Tracklet File along that orbit's path between two dates, with a radius that can grow outside the observed arc, and tests each tracklet's motion. sky_match accepts the same orbit input and reports it as supplied_orbit. Leads are not official linkages. Every prediction carries reliability: level (good, weak, unconstrained or unknown) and position_error_arcsec_estimate, which combines the orbit-fit uncertainty since the last observation with the two-body model's own error (small for distant objects near the epoch, arcminutes to degrees for main-belt objects and comets a few years from it). good means an estimated error under 60 arcsec; unknown means the catalog has no uncertainty for that orbit. When a warning is present, pass it on, and never report an unconstrained position as a location. Sky Match rows carry the same reliability for the solution they were predicted from.",
+        "orbit_tools": "predict_orbit gives the position of any orbit (catalog designation or JSON heliocentric elements) at a UTC time from X05, W84 or the geocenter. For a designation it uses the JPL orbit, or the MPC solution when that epoch is at least a year closer to the time (solution='primary' or 'mpc' forces one); orbit.solution_note says when it switched. Its observability block gives the solar elongation and says when an object is too close to the Sun to observe. itf_path_search searches the local MPC Isolated Tracklet File along that orbit's path between two dates, with a radius that can grow outside the observed arc, and tests each tracklet's motion. sky_match accepts the same orbit input and reports it as supplied_orbit. Leads are not official linkages. Every prediction carries reliability: level (good, weak, unconstrained or unknown) and position_error_arcsec_estimate, which combines the orbit-fit uncertainty since the last observation with the two-body model's own error (small for distant objects near the epoch, arcminutes to degrees for main-belt objects and comets a few years from it). good means an estimated error under 60 arcsec; unknown means there is no uncertainty for that orbit (a supplied orbit, or a catalog orbit without one), and position_error_arcsec_estimate is then null with model_error_arcsec_estimate as a lower bound. When a warning is present, pass it on, and never report an unconstrained position as a location. Sky Match rows carry the same reliability for the solution they were predicted from.",
         "duplicates": "get_object and sky_match results may list possible_duplicates: other records that may be the same body because JPL and MPC have not linked them yet. Evidence 'position' means a short-arc object lies within 60 arcsec (heliocentric) of the other orbit at its observation midpoint; tier A is under 10 arcsec. 'mpc_extended_link' and 'curated' come from MPC. These are candidates, not official identifications. snapshot.possible_duplicate_pairs counts pairs; possible_duplicates_by_evidence counts evidence rows, and a pair can carry two kinds of evidence, so those can sum to more than the pair count. orbit_flags lists MPC solutions that Sky Match ignores.",
         "units": "au, degrees, days, km. JD TDB for epochs. Moon elements are planet-centered. See additional_orbits for frame.",
         "times": "Give times in UTC, ending in Z (2026-06-01T03:00:00Z). A time without a zone is read as UTC; convert any other offset first.",
@@ -94,15 +95,28 @@ def search_catalog(
                          "Objects without it sort last, so a ranking by it covers only those "
                          f"{known:,} and can miss the true extremes.")
     if not rows:
+        # Bounds are read the way search reads them: numbers for numeric fields, dates for date fields.
         bounds = {}
         for key, value in (filters or {}).items():
             for prefix, side in (("min_", "low"), ("gt_", "low"), ("max_", "high"), ("lt_", "high")):
-                if key.startswith(prefix) and isinstance(value, (int, float)) and not isinstance(value, bool):
-                    bounds.setdefault(key[len(prefix):], {})[side] = (key, value)
+                field = key[len(prefix):]
+                if not key.startswith(prefix) or value in (None, "") or field not in numeric | dates:
+                    continue
+                order = _date_key(value) if field in dates else float(value)
+                strict = prefix in ("gt_", "lt_")
+                # Keep the tighter bound when a field has both forms, such as min_ and gt_.
+                rank = (order, strict) if side == "low" else (order, not strict)
+                held = bounds.setdefault(field, {}).get(side)
+                if held is None or (rank > held[0] if side == "low" else rank < held[0]):
+                    bounds[field][side] = (rank, key, value, order, strict)
         for field, b in bounds.items():
-            if "low" in b and "high" in b and b["low"][1] >= b["high"][1]:
-                notes.append(f"{b['low'][0]}={b['low'][1]:g} and {b['high'][0]}={b['high'][1]:g} cannot both "
-                             f"hold, so no object can match. Check the bounds on {field}.")
+            if "low" not in b or "high" not in b:
+                continue
+            (_, low_key, low_given, low, low_strict), (_, high_key, high_given, high, high_strict) = b["low"], b["high"]
+            # min_ and max_ include the bound, so equal values clash only when one side is gt_ or lt_.
+            if low > high or (low == high and (low_strict or high_strict)):
+                notes.append(f"{low_key}={low_given} and {high_key}={high_given} cannot both hold, so no object "
+                             f"can match. Check the bounds on {field}.")
         for key in ("class", "kind"):
             value = (filters or {}).get(key)
             if value not in (None, ""):

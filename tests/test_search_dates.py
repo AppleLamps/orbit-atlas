@@ -2,6 +2,7 @@
 
 import sqlite3
 import unittest
+from contextlib import closing
 
 from orbit_atlas.atlas import _date_key, _date_sql, search
 
@@ -12,7 +13,7 @@ IN_ORDER = ["-146-08-06", "-43-05-30", "240-11-10", "962-01-28", "1499-09-06",
 
 class DateKeyTests(unittest.TestCase):
     def test_sql_and_python_keys_agree_and_sort(self):
-        with sqlite3.connect(":memory:") as c:
+        with closing(sqlite3.connect(":memory:")) as c:
             keys = [c.execute("select " + _date_sql("x") + " from (select ? as x)", (d,)).fetchone()[0]
                     for d in IN_ORDER]
             self.assertEqual(keys, [_date_key(d) for d in IN_ORDER])
