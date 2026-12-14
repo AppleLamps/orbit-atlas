@@ -16,6 +16,7 @@ from bisect import bisect_right
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
+import re
 from math import atan2, cos, degrees, dist, hypot, isfinite, prod, radians, sin, sqrt, tau
 from pathlib import Path
 import sqlite3
@@ -49,6 +50,12 @@ def _date(value):
     return datetime.fromisoformat(str(value)[:10]).date().isoformat()
 
 
+ORBIT_KEYS = {"epoch_jd", "a_au", "q_au", "e", "i_deg", "node_deg", "peri_deg", "ma_deg", "tp_jd", "label", "arc"}
+FRAME_KEYS = {"frame", "center", "centre", "origin", "reference_frame", "ref_frame", "coordinate_frame",
+              "coordinates", "plane", "system"}
+WRONG_FRAME = re.compile(r"bary|ssb|geo|topo|equat|icrf|of.?date|earth|planet", re.I)
+
+
 def parse_orbit(orbit, solution="primary", near_jd=None):
     """Return a normalized heliocentric elliptical orbit from a designation, JSON text or dict.
     For a designation, solution and near_jd choose the catalog solution (see _catalog_orbit)."""
@@ -65,6 +72,19 @@ def parse_orbit(orbit, solution="primary", near_jd=None):
             return _catalog_orbit(text, solution, near_jd)
     if not isinstance(orbit, dict):
         raise ValueError("An orbit is a designation, JSON text or a dictionary of elements.")
+    # A frame or centre label must agree with what the tool assumes: heliocentric J2000 ecliptic.
+    for key in FRAME_KEYS & set(orbit):
+        value = str(orbit[key])
+        if WRONG_FRAME.search(value):
+            raise ValueError(f"{key}={value!r}: these elements must be heliocentric J2000 ecliptic. "
+                             "Convert barycentric, geocentric or equatorial elements before using them.")
+    missing = [k for k in ("e", "epoch_jd", "i_deg", "node_deg", "peri_deg") if _number(orbit, k) is None]
+    if _number(orbit, "a_au") is None and _number(orbit, "q_au") is None:
+        missing.append("a_au or q_au")
+    if _number(orbit, "ma_deg") is None and _number(orbit, "tp_jd") is None:
+        missing.append("ma_deg or tp_jd")
+    if missing:
+        raise ValueError("Missing orbital elements: " + "; ".join(missing) + ".")
     e = _number(orbit, "e")
     a = _number(orbit, "a_au")
     q = _number(orbit, "q_au")
@@ -99,6 +119,9 @@ def parse_orbit(orbit, solution="primary", near_jd=None):
     out["label"] = str(orbit.get("label") or "supplied orbit")[:80]
     out["source"] = "supplied"
     out["quality"] = None
+    ignored = sorted(set(orbit) - ORBIT_KEYS - FRAME_KEYS)
+    if ignored:
+        out["ignored_keys"] = ignored
     arc = orbit.get("arc")
     if arc:
         if not (isinstance(arc, (list, tuple)) and len(arc) == 2):
@@ -156,9 +179,10 @@ def _catalog_orbit(label, solution="primary", near_jd=None):
         lasts = [d for d in (clean(m["last_obs"]), clean(r["last_obs"])) if d]
         out["first_obs"], out["last_obs"] = clean(r["first_obs"]), max(lasts) if lasts else None
         uncertainty = m["uncertainty"]
+        # JPL's sigmas describe the same object's orbit; they drive the uncertainty estimate.
         out["quality"] = {"condition_code": uncertainty, "arc_days": None, "n_obs": m["n_obs"],
-                          "n_oppositions": oppositions, "q_au": m["q_au"], "sigma_a_au": None,
-                          "sigma_q_au": None, "neo": r["neo"]}
+                          "n_oppositions": oppositions, "q_au": m["q_au"], "sigma_a_au": r["sigma_a_au"],
+                          "sigma_q_au": r["sigma_q_au"], "neo": r["neo"]}
         if solution == "auto":
             out["solution_note"] = (f"Used the MPC solution: its epoch is "
                                     f"{abs(r['epoch_jd'] - near_jd) / 365.25 - abs(m['epoch_jd'] - near_jd) / 365.25:.1f}"
@@ -298,6 +322,45 @@ def orbit_quality(row):
     return _intrinsic(orb)[0]
 
 
+def _years_since_observed(orb, jd):
+    """Years from the nearest end of the observed arc (0 inside it), or None if unknown."""
+    def jd_of(d):
+        try:
+            return _jd_utc(datetime.fromisoformat(d).replace(tzinfo=timezone.utc))
+        except (TypeError, ValueError):
+            return None
+    last = jd_of(orb.get("last_obs"))
+    if last is None:
+        return None
+    first = jd_of(orb.get("first_obs")) or last
+    return max(first - jd, jd - last, 0) / 365.25
+
+
+def uncertainty_estimate(orb, jds):
+    """Rough 1-sigma sky-plane uncertainty (arcsec) at the given TT Julian dates.
+
+    The dominant error away from the observations is drift along the orbit from the
+    uncertainty in mean motion: 1.5 * (sigma_a / a) * n * (time since observed), scaled by
+    r / delta to an angle on the sky. The time is floored at 0.25 years. It omits the
+    mean-anomaly uncertainty, so treat it as an order of magnitude. None without sigma_a."""
+    q = orb.get("quality") or {}
+    sigma_a = q.get("sigma_a_au")
+    if not sigma_a or not orb.get("a_au") or not orb.get("period_days"):
+        return None
+    worst = 0.0
+    for jd in jds:
+        gap = _years_since_observed(orb, jd)
+        if gap is None:
+            return None
+        helio = _helio_eq(orb, jd)
+        r = sqrt(sum(x * x for x in helio))
+        delta = dist(helio, _earth(jd)) if EARTH_FIRST_JD <= jd < EARTH_LAST_JD - 4 else r
+        n_deg_year = 360.0 / (orb["period_days"] / 365.25)
+        drift_deg = 1.5 * sigma_a / orb["a_au"] * n_deg_year * max(gap, 0.25)
+        worst = max(worst, drift_deg * 3600 * r / max(delta, 1e-6))
+    return worst
+
+
 def reliability(orb, times):
     """How far to trust positions from this orbit at the given UTC datetimes.
 
@@ -325,6 +388,17 @@ def reliability(orb, times):
             "between the orbit epoch and this time; a real encounter that close changes the orbit")
     hard += breaks
     soft += strains
+    sigma = uncertainty_estimate(orb, jds)
+    three = None if sigma is None else 3 * sigma
+    gap = max((g for g in (_years_since_observed(orb, jd) for jd in jds) if g is not None), default=None)
+    since = f", {gap:.1f} years after the last observation" if gap and gap >= 1 else ""
+    if three is not None and three > 3600:
+        breaks.append(f"estimated 3-sigma uncertainty about {three / 3600:.1f} degrees{since}")
+        hard.append(breaks[-1])
+    elif three is not None and three > 60:
+        size = f"{three / 60:.0f} arcminutes" if three >= 120 else f"{three:.0f} arcseconds"
+        strains.append(f"estimated 3-sigma uncertainty about {size}{since}")
+        soft.append(strains[-1])
     if breaks:
         level = "unconstrained"
     elif strains and level == "good":
@@ -356,7 +430,9 @@ def reliability(orb, times):
     out = {"level": level, "reasons": hard + soft, "warning": warning,
            "years_from_epoch": round(years_epoch, 2),
            "years_outside_observed_arc": None if outside is None else round(outside, 2),
-           "earth_distance_au": round(near_now, 6), **detail}
+           "earth_distance_au": round(near_now, 6),
+           "uncertainty_3sigma_arcsec_estimate": None if three is None else float(f"{three:.3g}"),
+           **detail}
     if closest:
         out["closest_earth_approach_since_epoch"] = closest
     return out
@@ -478,6 +554,9 @@ def predict_orbit(orbit: str, utc: str, observatory: str = "500", solution: str 
            "motion": {"east_arcsec_h": east, "north_arcsec_h": north},
            "reliability": rel, "observability": observability(ra, dec, obs),
            "model": "Two-body heliocentric with light time" + ("" if code in SITES else ", geocentric")}
+    if orb.get("ignored_keys"):
+        out["input_note"] = (f"Ignored keys: {', '.join(orb['ignored_keys'])}. Only "
+                             f"{', '.join(sorted(ORBIT_KEYS))} are read.")
     if rel["warning"]:
         out = {"warning": rel["warning"], **out}
     return out
@@ -485,7 +564,7 @@ def predict_orbit(orbit: str, utc: str, observatory: str = "500", solution: str 
 
 def _summary(orb):
     keys = ("label", "designation", "id", "source", "solution", "solution_note", "epoch_jd", "a_au", "e",
-            "i_deg", "node_deg", "peri_deg", "ma_deg", "tp_jd", "first_obs", "last_obs")
+            "i_deg", "node_deg", "peri_deg", "ma_deg", "tp_jd", "first_obs", "last_obs", "ignored_keys")
     return {k: orb.get(k) for k in keys if orb.get(k) is not None}
 
 
@@ -553,6 +632,13 @@ def _radius_model(orb, base, growth, cap):
         outside = max(0.0, first - jd_utc, jd_utc - last)
         return min(cap, base + growth * outside)
     return radius, (first, last)
+
+
+def _iso_utc(text):
+    try:
+        return datetime.fromisoformat(str(text).replace("Z", "+00:00")) if text else None
+    except ValueError:
+        return None
 
 
 def _connect_itf(path):
@@ -634,6 +720,14 @@ def itf_path_search(orbit: str, start: str, end: str, radius_arcsec: float = 30,
         with closing(itf.connect(path)) as meta_db:
             meta = itf.metadata(meta_db)
             indexed = itf.has_path_index(meta_db)
+        cover = [_iso_utc(meta.get("first_utc")), _iso_utc(meta.get("last_utc"))]
+        if all(cover) and (t1 < cover[0] or t0 > cover[1]):
+            return {"status": "outside_coverage", "snapshot": meta, "orbit": _summary(orb),
+                    "window": [t0.isoformat().replace("+00:00", "Z"), t1.isoformat().replace("+00:00", "Z")],
+                    "lead_count": 0, "leads": [],
+                    "message": (f"Nothing was searched: the window lies outside the ITF snapshot's observations "
+                                f"({cover[0]:%Y-%m-%d} to {cover[1]:%Y-%m-%d}). Zero leads here says nothing "
+                                "about the sky.")}
         with closing(_connect_itf(path)) as db:
             db.execute("CREATE TEMP TABLE path(cell INTEGER, t0 INTEGER, t1 INTEGER)")
             db.executemany("INSERT INTO temp.path VALUES(?,?,?)", merged)
@@ -698,6 +792,15 @@ def itf_path_search(orbit: str, start: str, end: str, radius_arcsec: float = 30,
     leads.sort(key=lambda d: (order[d["status"]], d["separation_arcsec"] / d["search_radius_arcsec"]))
     note = {} if indexed else {"index_note": "This ITF index predates the path-search index, so every "
                                "search reads the whole file. Run python -m orbit_atlas.itf_index --upgrade."}
+    notes = []
+    if all(cover) and (t0 < cover[0] or t1 > cover[1]):
+        notes.append(f"Only part of the window is covered: the ITF snapshot's observations run "
+                     f"{cover[0]:%Y-%m-%d} to {cover[1]:%Y-%m-%d}.")
+    if growth == 0 and (_jd_utc(t0) < arc[0] or _jd_utc(t1) > arc[1]):
+        notes.append(f"growth_arcsec_per_day is 0, so the radius stays {base:g} arcsec outside the observed "
+                     "arc, where the prediction's error grows. Set a growth rate to widen it there.")
+    if notes:
+        note["notes"] = notes
     return {**note, "status": "searched", "snapshot": meta, "orbit": _summary(orb),
             "window": [t0.isoformat().replace("+00:00", "Z"), t1.isoformat().replace("+00:00", "Z")],
             "radius_model": {"radius_arcsec": base, "growth_arcsec_per_day": growth,
@@ -707,7 +810,10 @@ def itf_path_search(orbit: str, start: str, end: str, radius_arcsec: float = 30,
             "candidate_tracklets": len(groups),
             "lead_count": len(leads), "motion_inconsistent_excluded": 0 if include_inconsistent else inconsistent,
             "leads": leads[:limit],
-            "message": "Two-body prediction. A lead is not an official linkage; check it with a full orbit fit."}
+            "message": ("Two-body prediction. motion_consistent means only that a tracklet's measured rate "
+                        "matches the predicted rate; its position can still sit far from the prediction "
+                        "(compare separation_arcsec with search_radius_arcsec). A lead is not an official "
+                        "linkage; check it with a full orbit fit.")}
 
 
 def main():

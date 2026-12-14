@@ -71,11 +71,13 @@ def search_catalog(
     filters: dict, order: str = "id", limit: int = 20, offset: int = 0
 ) -> dict:
     """Filter numeric properties, dates and classes. Prefix a sort field with - for descending. Use describe_catalog first. Max 100 rows per call; page with offset while has_more is true. Each row carries orbit_quality (good, weak, unconstrained or unknown); unconstrained elements are placeholders. Read notes before answering: they flag placeholder orbits and sparse sort fields."""
-    limit = min(int(limit), 100)
+    asked, limit = int(limit), min(int(limit), 100)
     rows = search(filters, order, limit + 1, offset)
     has_more = len(rows) > limit
     rows = rows[:limit]
     notes = []
+    if asked > 100:
+        notes.append(f"limit {asked} was capped at 100 rows per call; page with offset while has_more is true.")
     for row in rows:
         row["orbit_quality"] = orbit_quality(row)
     placeholders = sum(r["orbit_quality"] == "unconstrained" for r in rows)
