@@ -45,7 +45,7 @@ def _time(value):
         t = datetime(*(int(p or 0) for p in parts), int((fraction or "").ljust(6, "0")),
                      tzinfo=timezone.utc)
     except ValueError:
-        raise ValueError("Invalid UTC date or time.") from None
+        raise ValueError(f"{value} is not a real UTC date and time.") from None
     if not 1972 <= t.year < 2100:
         raise ValueError("Earth positions cover 1972 through 2099 UTC.")
     return t
@@ -225,6 +225,10 @@ def sky_match(
 ) -> dict:
     """Check primary and MPC TNO orbits and the local ITF. Specify decimal-degree
     positions, UTC midpoints, X05 or W84 and a first-position radius in arcseconds.
+    Observatory codes ignore case. Sky Match is topocentric, so it rejects 500 (the
+    geocenter), which predict_orbit accepts. Each match carries reliability with
+    position_error_arcsec_estimate: use a radius at least that large, and read a
+    separation smaller than that estimate as agreement, never as precision.
     Supply a second exposure at the same station to compare motion. Optional ITF
     waypoints use CSV lines UTC,station,RA,Dec[,east_arcsec_h,north_arcsec_h].
     Optional orbit (any catalog designation or JSON heliocentric elements) is also

@@ -85,7 +85,7 @@ The server exposes six read-only tools:
 | `get_object` | Resolves a name, designation, alias, `spk:` or `naif:` ID to full records, including alternate orbit solutions, aliases and possible duplicates. |
 | `search_catalog` | Filters the catalog by any numeric field, date or class (for example TNOs with perihelion beyond 50 AU), sorted and paged up to 100 rows per call. Marks each row's orbit quality and notes placeholder orbits and sparse sort fields. |
 | `sky_match` | Matches one or two telescope detections (RA, Dec, UTC, Rubin X05 or DECam W84) against every known TNO orbit, rates each match's reliability, and checks the local MPC unlinked-tracklet index when installed. |
-| `predict_orbit` | Predicts where any catalog object, or any orbit you supply as JSON elements, appears in the sky at a given time and site, and rates how far to trust the position (good, weak, unconstrained or unknown), including close approaches to Earth. Uses the MPC solution when its epoch is much closer to the requested time. |
+| `predict_orbit` | Predicts where any catalog object, or any orbit you supply as JSON elements, appears in the sky at a given time and site, and estimates the position error and rates how far to trust it (good, weak, unconstrained or unknown), including close approaches to Earth. Uses the MPC solution when its epoch is much closer to the requested time. |
 | `itf_path_search` | Searches the MPC Isolated Tracklet File along an orbit's path between two dates for unlinked observations that fit its motion. |
 
 The server exposes no raw SQL or file access. Its only network use is the one-time database download: if the database is missing when the server starts, it fetches it in the background, and tool calls report the download's progress until it finishes.
@@ -157,7 +157,7 @@ Sky Match identifies which known TNO a telescope detection could be. Enter astro
 
 Each TNO is propagated from both its JPL orbit and its MPC orbit, so an object can match on either solution. With two exposures, objects inside the radius at both times rank first, then by a score combining position and motion mismatch. Motion is reported in arcseconds per hour, positive east and north.
 
-The model is two-body with light-time iteration and the observatory's position on the rotating Earth. It omits planetary perturbations, so predictions drift over years, and orbits with arcs of 30 days or less are flagged. Confirm important matches with JPL Horizons for the same site and time. Supported years are 1972 through 2099.
+The model is two-body with light-time iteration and the observatory's position on the rotating Earth. It omits planetary perturbations, so predictions drift as the time from the orbit epoch grows. A TNO is typically under 1 arcsecond off half a year from its epoch, about 15 arcseconds off at 2.5 years and about a minute of arc beyond 5 years. A main-belt asteroid is tens of arcseconds off at half a year and about 10 arcminutes off at 2.5 years, so Orbit Atlas suits the outer solar system best. Every result reports an estimated position error, and orbits with arcs of 30 days or less are flagged. Confirm important matches with JPL Horizons for the same site and time. Supported years are 1972 through 2099.
 
 Earth's position comes from `data/earth.bin`, heliocentric vectors every three days generated with [ERFA epv00](https://github.com/liberfa/erfa/blob/master/src/epv00.c) (`pipeline/build_earth.py` regenerates it). Site positions use [MPC observatory constants](https://ssp.imcce.fr/webservices/data/displayIAUObsCodes.php).
 
@@ -183,7 +183,7 @@ To search other nights from Sky Match, expand **Search other nights in the MPC U
 
 - **Compare your orbit in Sky Match.** Open **Compare with your own orbit** and enter a designation or JSON. The result adds that orbit's predicted position, separation and motion beside the catalog matches.
 - **Search unlinked tracklets along an orbit.** Give an orbit, a date range, a radius and how fast the radius grows per day outside the observed arc. Every tracklet on the path is tested against the predicted motion, and tracklets moving the wrong way are dropped. Confirm any lead with a full orbit fit.
-- **Know how far to trust a prediction.** Every prediction carries a `reliability` rating built from the catalog's condition code, arc length and uncertainties. An orbit seen on one night, or with condition code 9, is rated `unconstrained` and comes with a warning: its position can be wrong by degrees, so treat it as the centre of a wide search.
+- **Know how far to trust a prediction.** Every prediction carries a `reliability` rating and an estimated position error. The estimate combines how well the orbit is known (from the catalog's uncertainties and the time since the object was last observed) with the two-body model's own error, calibrated against JPL Horizons for 132 objects. `good` means an estimated error under 60 arcseconds. An orbit seen on one night, a close pass of Earth, or a main-belt asteroid several years from its orbit epoch is rated `unconstrained` and comes with a warning.
 
 For example, starting from its one-opposition catalog orbit with a growth of 1 arcsecond per day, the `itf-path` command above finds an unlinked Subaru (T09) tracklet of 2025 NQ549 from 2023-08-13 as its single motion-consistent lead.
 
