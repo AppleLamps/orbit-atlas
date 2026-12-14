@@ -191,6 +191,11 @@ def metadata(db):
     meta = {k: json.loads(v) for k, v in db.execute("SELECT key,value FROM metadata")}
     if meta["schema_version"] != VERSION:
         raise ValueError("Refresh the ITF index with the current Orbit Atlas importer.")
+    if meta.get("unindexed_lines"):
+        meta["unindexed_lines_note"] = (
+            "ITF lines that are not single-line optical positions: second lines of satellite and "
+            "roving-observer records, radar data, and rows without a valid position or time. They are "
+            "kept in the raw_other table and are not searched.")
     return meta
 
 

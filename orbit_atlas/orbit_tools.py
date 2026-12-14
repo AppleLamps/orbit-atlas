@@ -16,13 +16,13 @@ from bisect import bisect_right
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
-from math import atan2, cos, degrees, hypot, isfinite, prod, radians, sin, sqrt, tau
+from math import atan2, cos, degrees, dist, hypot, isfinite, prod, radians, sin, sqrt, tau
 from pathlib import Path
 import sqlite3
 import struct
 
 from orbit_atlas import itf_index as itf
-from orbit_atlas.atlas import connect, resolve
+from orbit_atlas.atlas import _has_table, connect, resolve
 from orbit_atlas.sky_match import (
     EARTH_RADIUS_AU, LEAPS, LIGHT_DAYS_AU, OBLIQUITY, SITES, _eccentric, _offset, _time,
 )
@@ -49,8 +49,9 @@ def _date(value):
     return datetime.fromisoformat(str(value)[:10]).date().isoformat()
 
 
-def parse_orbit(orbit):
-    """Return a normalized heliocentric elliptical orbit from a designation, JSON text or dict."""
+def parse_orbit(orbit, solution="primary", near_jd=None):
+    """Return a normalized heliocentric elliptical orbit from a designation, JSON text or dict.
+    For a designation, solution and near_jd choose the catalog solution (see _catalog_orbit)."""
     if isinstance(orbit, str):
         text = orbit.strip()
         if not text:
@@ -61,7 +62,7 @@ def parse_orbit(orbit):
             except json.JSONDecodeError:
                 raise ValueError("The orbit JSON could not be read.") from None
         else:
-            return _catalog_orbit(text)
+            return _catalog_orbit(text, solution, near_jd)
     if not isinstance(orbit, dict):
         raise ValueError("An orbit is a designation, JSON text or a dictionary of elements.")
     e = _number(orbit, "e")
@@ -108,7 +109,11 @@ def parse_orbit(orbit):
     return out
 
 
-def _catalog_orbit(label):
+def _catalog_orbit(label, solution="primary", near_jd=None):
+    """A catalog orbit. solution is primary (JPL SBDB), mpc (the MPC extended solution) or
+    auto: the MPC solution when its epoch is at least a year closer to near_jd."""
+    if solution not in ("primary", "mpc", "auto"):
+        raise ValueError("solution must be auto, primary or mpc.")
     with closing(connect()) as c:
         ids = resolve(c, label)
         if not ids:
@@ -120,25 +125,57 @@ def _catalog_orbit(label):
                              "Use a unique designation or id:number.")
         r = c.execute("""select id, designation, name, kind, class, source, solution, epoch_jd, a_au, e,
                          i_deg, node_deg, peri_deg, ma_deg, tp_jd, period_days, first_obs, last_obs,
-                         condition_code, arc_days, n_obs, n_oppositions, q_au, sigma_a_au, sigma_q_au
-                         from catalog where id=?""", (ids[0],)).fetchone()
+                         condition_code, arc_days, n_obs, q_au, sigma_a_au, sigma_q_au, neo
+                         from objects where id=?""", (ids[0],)).fetchone()
+        m = c.execute("select * from mpc_orbits where id=?", (ids[0],)).fetchone()
+        flagged = bool(c.execute("select 1 from orbit_flags where id=? and solution='mpc_alternate'",
+                                 (ids[0],)).fetchone()) if _has_table(c, "orbit_flags") else False
     if r["kind"] in ("moon", "star"):
         raise ValueError("Moons and the Sun have no heliocentric orbit here.")
     if r["kind"] == "planet":
         raise ValueError(f"{r['name'] or r['designation']} is a planet. Its single-epoch elements here are "
                          "too coarse for sky positions; use JPL Horizons for planets.")
-    if r["e"] is None or not 0 <= r["e"] < 1 or not r["a_au"] or r["epoch_jd"] is None:
-        raise ValueError(f"{r['designation']} has no elliptical heliocentric orbit in the catalog.")
-    out = {k: r[k] for k in ("a_au", "e", "epoch_jd", "i_deg", "node_deg", "peri_deg", "ma_deg", "tp_jd")}
-    out["period_days"] = r["period_days"] or tau / (GAUSS / r["a_au"] ** 1.5)
-    out["label"] = r["name"] or r["designation"]
-    out["id"], out["designation"] = r["id"], r["designation"]
-    out["source"] = f"{r['source']} {r['solution'] or ''}".strip()
+    usable_mpc = (m is not None and not flagged and m["e"] is not None and 0 <= m["e"] < 1
+                  and m["a_au"] and m["epoch_jd"] is not None)
+    if solution == "mpc" and not usable_mpc:
+        raise ValueError(f"{r['designation']} has no usable MPC solution"
+                         + (" (it is flagged in orbit_flags)." if flagged else "."))
     def clean(d):
         return d if d and d[:4].isdigit() and "?" not in d else None
-    out["first_obs"], out["last_obs"] = clean(r["first_obs"]), clean(r["last_obs"])
-    out["quality"] = {k: r[k] for k in ("condition_code", "arc_days", "n_obs", "n_oppositions",
-                                         "q_au", "sigma_a_au", "sigma_q_au")}
+    use_mpc = solution == "mpc" or (
+        solution == "auto" and usable_mpc and near_jd is not None
+        and (r["epoch_jd"] is None or abs(m["epoch_jd"] - near_jd) + 365.25 < abs(r["epoch_jd"] - near_jd)))
+    # Opposition counts and dates from a flagged MPC fit include another object's observations.
+    oppositions = m["n_oppositions"] if m is not None and not flagged else None
+    if use_mpc:
+        out = {k: m[k] for k in ("a_au", "e", "epoch_jd", "i_deg", "node_deg", "peri_deg", "ma_deg", "tp_jd")}
+        out["period_days"] = 360.0 / m["n_deg_day"] if m["n_deg_day"] else tau / (GAUSS / m["a_au"] ** 1.5)
+        out["source"] = f"MPC {m['ref'] or ''}".strip()
+        out["solution"] = "mpc"
+        # The observing history belongs to the object: JPL's first date, and the later last date.
+        lasts = [d for d in (clean(m["last_obs"]), clean(r["last_obs"])) if d]
+        out["first_obs"], out["last_obs"] = clean(r["first_obs"]), max(lasts) if lasts else None
+        uncertainty = m["uncertainty"]
+        out["quality"] = {"condition_code": uncertainty, "arc_days": None, "n_obs": m["n_obs"],
+                          "n_oppositions": oppositions, "q_au": m["q_au"], "sigma_a_au": None,
+                          "sigma_q_au": None, "neo": r["neo"]}
+        if solution == "auto":
+            out["solution_note"] = (f"Used the MPC solution: its epoch is "
+                                    f"{abs(r['epoch_jd'] - near_jd) / 365.25 - abs(m['epoch_jd'] - near_jd) / 365.25:.1f}"
+                                    " years closer to this time than the JPL orbit's.")
+    else:
+        if r["e"] is None or not 0 <= r["e"] < 1 or not r["a_au"] or r["epoch_jd"] is None:
+            raise ValueError(f"{r['designation']} has no elliptical heliocentric orbit in the catalog.")
+        out = {k: r[k] for k in ("a_au", "e", "epoch_jd", "i_deg", "node_deg", "peri_deg", "ma_deg", "tp_jd")}
+        out["period_days"] = r["period_days"] or tau / (GAUSS / r["a_au"] ** 1.5)
+        out["source"] = f"{r['source']} {r['solution'] or ''}".strip()
+        out["solution"] = "primary"
+        out["first_obs"], out["last_obs"] = clean(r["first_obs"]), clean(r["last_obs"])
+        out["quality"] = {k: r[k] for k in ("condition_code", "arc_days", "n_obs", "q_au", "sigma_a_au",
+                                             "sigma_q_au", "neo")}
+        out["quality"]["n_oppositions"] = oppositions
+    out["label"] = r["name"] or r["designation"]
+    out["id"], out["designation"] = r["id"], r["designation"]
     return out
 
 
@@ -155,70 +192,201 @@ def _years_outside(orb, jds):
             return None
     first = jd_of(orb["first_obs"]) if orb.get("first_obs") else None
     last = jd_of(orb["last_obs"]) if orb.get("last_obs") else None
-    if first is None or last is None:
+    if last is None:
         return None
+    first = last if first is None else first
     return max(max(first - jd, jd - last, 0) for jd in jds) / 365.25
+
+
+def _helio_eq(orb, jd):
+    """Heliocentric equatorial position (au) at a TT Julian date, without light time."""
+    a, e = orb["a_au"], orb["e"]
+    node, peri, inc = map(radians, (orb["node_deg"], orb["peri_deg"], orb["i_deg"]))
+    rate = tau / orb["period_days"]
+    mean = (rate * (jd - orb["tp_jd"]) if orb["ma_deg"] is None
+            else radians(orb["ma_deg"]) + rate * (jd - orb["epoch_jd"]))
+    angle = _eccentric(mean, e)
+    u, v = a * (cos(angle) - e), a * sqrt(1 - e * e) * sin(angle)
+    p, q = u * cos(peri) - v * sin(peri), u * sin(peri) + v * cos(peri)
+    x = p * cos(node) - q * cos(inc) * sin(node)
+    y = p * sin(node) + q * cos(inc) * cos(node)
+    z = q * sin(inc)
+    return x, y * cos(OBLIQUITY) - z * sin(OBLIQUITY), y * sin(OBLIQUITY) + z * cos(OBLIQUITY)
+
+
+EARTH_FIRST_JD, EARTH_LAST_JD = 2441317.5, 2488069.5  # 1972-01-01 to 2100-01-01
+
+
+def _closest_earth_approach(orb, jd_from, jd_to):
+    """(distance au, TT JD) of the closest approach to Earth between two dates, by sampling.
+    Only the part inside the Earth ephemeris (1972 to 2099) is searched."""
+    lo, hi = max(min(jd_from, jd_to), EARTH_FIRST_JD), min(max(jd_from, jd_to), EARTH_LAST_JD - 4)
+    if hi <= lo:
+        return None
+    step = max(0.5, (hi - lo) / 4000)
+    best, when, jd = None, None, lo
+    while True:
+        d = dist(_helio_eq(orb, jd), _earth(jd))
+        if best is None or d < best:
+            best, when = d, jd
+        if jd >= hi:
+            break
+        jd = min(hi, jd + step)
+    # refine around the sampled minimum
+    a, b = max(lo, when - step), min(hi, when + step)
+    for _ in range(40):
+        m1, m2 = a + (b - a) / 3, b - (b - a) / 3
+        if dist(_helio_eq(orb, m1), _earth(m1)) < dist(_helio_eq(orb, m2), _earth(m2)):
+            b = m2
+        else:
+            a = m1
+    when = (a + b) / 2
+    return dist(_helio_eq(orb, when), _earth(when)), when
+
+
+def _intrinsic(orb):
+    """Orbit-quality assessment from the catalog's own fields: (level, hard, soft)."""
+    q = orb.get("quality")
+    hard, soft = [], []
+    if q is None:
+        return "unknown", ["supplied orbit with no uncertainty information"], soft
+    code = str(q["condition_code"]) if q.get("condition_code") is not None else None
+    u = int(code) if code and code.isdigit() else None
+    if code is None and q.get("sigma_q_au") is None and q.get("sigma_a_au") is None:
+        hard.append("the catalog gives no condition code or uncertainty for this orbit")
+        level = "unknown"
+    else:
+        level = None
+    arc = q.get("arc_days")
+    if u == 9:
+        hard.append("condition code 9, the poorest orbit quality")
+    if code in ("E", "D"):
+        soft.append(f"MPC uncertainty flag {code}")
+    for sig, val, name in ((q.get("sigma_q_au"), q.get("q_au"), "perihelion"),
+                           (q.get("sigma_a_au"), orb["a_au"], "semimajor axis")):
+        if sig is not None and val:
+            ratio = sig / val
+            if ratio > 0.5:
+                hard.append(f"{name} uncertainty {sig:.3g} AU against a value of {val:.3g} AU")
+            elif ratio > 0.05:
+                soft.append(f"{name} uncertainty {100 * ratio:.0f}% of its value")
+    one_night = orb.get("first_obs") and orb.get("first_obs") == orb.get("last_obs")
+    if (arc is not None and arc < 2) or (arc is None and one_night):
+        hard.append("observed on a single night")
+    elif arc is not None and arc <= 30:
+        soft.append(f"observed over only {arc:.0f} days")
+    if u is not None and 6 <= u <= 8:
+        soft.append(f"condition code {u}")
+    if q.get("n_oppositions") == 1 and (arc is None or arc > 30):
+        soft.append("observed at a single opposition")
+    if q.get("neo") == "Y" or (q.get("q_au") or orb["a_au"] * (1 - orb["e"])) < 1.3:
+        soft.append("near-Earth object: the pull of Earth and the other planets is not modelled")
+    if level is None:
+        unconstrained = [h for h in hard]
+        level = "unconstrained" if unconstrained else "weak" if soft else "good"
+    return level, hard, soft
+
+
+def orbit_quality(row):
+    """good, weak, unconstrained or unknown for a catalog row, ignoring time (used for searches)."""
+    orb = {"a_au": row.get("a_au") or 0, "e": row.get("e") or 0,
+           "first_obs": row.get("first_obs"), "last_obs": row.get("last_obs"),
+           "quality": {k: row.get(k) for k in ("condition_code", "arc_days", "n_obs", "n_oppositions",
+                                               "q_au", "sigma_a_au", "sigma_q_au", "neo")}}
+    if not orb["a_au"]:
+        return None
+    return _intrinsic(orb)[0]
 
 
 def reliability(orb, times):
     """How far to trust positions from this orbit at the given UTC datetimes.
 
-    level is good, weak, unconstrained (from the catalog's own uncertainty fields) or
-    unknown (a supplied orbit). warning is a sentence to pass on whenever it is present."""
+    level is good, weak, unconstrained (from the catalog's own uncertainty fields, closeness to
+    Earth and time from the epoch) or unknown (a supplied orbit, or a catalog orbit without any
+    uncertainty information). warning is a sentence to pass on whenever it is present."""
     jds = [_jd_utc(t) for t in times]
     years_epoch = max(abs(jd - orb["epoch_jd"]) for jd in jds) / 365.25
     outside = _years_outside(orb, jds)
-    q = orb.get("quality")
-    hard, soft = [], []
-    if q is None:
-        level = "unknown"
-        hard.append("supplied orbit with no uncertainty information")
-    else:
-        code = str(q["condition_code"]) if q["condition_code"] is not None else None
-        u = int(code) if code and code.isdigit() else None
-        arc = q["arc_days"]
-        if u == 9:
-            hard.append("condition code 9, the poorest orbit quality")
-        for sig, val, name in ((q["sigma_q_au"], q["q_au"], "perihelion"), (q["sigma_a_au"], orb["a_au"], "semimajor axis")):
-            if sig is not None and val:
-                ratio = sig / val
-                if ratio > 0.5:
-                    hard.append(f"{name} uncertainty {sig:.3g} AU against a value of {val:.3g} AU")
-                elif ratio > 0.05:
-                    soft.append(f"{name} uncertainty {100 * ratio:.0f}% of its value")
-        one_night = orb.get("first_obs") and orb.get("first_obs") == orb.get("last_obs")
-        if (arc is not None and arc < 2) or (arc is None and one_night):
-            hard.append("observed on a single night")
-        elif arc is not None and arc <= 30:
-            soft.append(f"observed over only {arc:.0f} days")
-        if u is not None and 6 <= u <= 8:
-            soft.append(f"condition code {u}")
-        if q["n_oppositions"] == 1 and (arc is None or arc > 30):
-            soft.append("observed at a single opposition")
-        level = "unconstrained" if hard else "weak" if soft else "good"
+    level, hard, soft = _intrinsic(orb)
+    # Close approaches to Earth, at the requested time or between the epoch and it, break a
+    # two-body model whatever the orbit quality.
+    near_now = min(dist(_helio_eq(orb, jd), _earth(jd)) for jd in jds)
+    target = max(jds) if max(jds) > orb["epoch_jd"] else min(jds)
+    approach = _closest_earth_approach(orb, orb["epoch_jd"], target)
+    breaks, strains, closest = [], [], None
+    if near_now < 0.05:
+        breaks.append(f"{near_now:.4f} AU from Earth at this time; the two-body model ignores Earth's gravity")
+    elif near_now < 0.2:
+        strains.append(f"{near_now:.2f} AU from Earth at this time; Earth's gravity is not modelled")
+    if approach and approach[0] < 0.05 and approach[0] < near_now - 1e-6:
+        closest = {"distance_au": round(approach[0], 6), "utc": _utc_iso(approach[1])}
+        (breaks if approach[0] < 0.01 else strains).append(
+            f"the two-body path passes within {approach[0]:.4f} AU of Earth around {closest['utc'][:10]}, "
+            "between the orbit epoch and this time; a real encounter that close changes the orbit")
+    hard += breaks
+    soft += strains
+    if breaks:
+        level = "unconstrained"
+    elif strains and level == "good":
+        level = "weak"
     if outside and level != "good":
         # Extrapolation matters for weak orbits; a well-determined orbit stays accurate beyond its arc.
         soft.append(f"{outside:.1f} years outside the observed arc")
-    if years_epoch > 3:
+    if years_epoch > 20:
+        soft.append(f"{years_epoch:.0f} years from the orbit epoch with a two-body model, so errors can reach degrees")
+        if level == "good":
+            level = "weak"
+    elif years_epoch > 3:
         soft.append(f"{years_epoch:.1f} years from the orbit epoch with a two-body model")
+    size = "degrees" if years_epoch > 20 or level == "unconstrained" else "tens of arcseconds or more"
     warning = None
     if level == "unconstrained":
-        warning = ("This orbit is essentially unconstrained (" + "; ".join(hard) + "). The position can be "
+        warning = ("This position is essentially unconstrained (" + "; ".join(hard + soft) + "). It can be "
                    "wrong by degrees or more. Use it only as the centre of a wide search, never as a location.")
     elif level == "unknown":
-        warning = ("This is a supplied orbit with no uncertainty information, so the position is only as "
-                   "good as the elements" + (" (" + "; ".join(soft) + ")" if soft else "") + ".")
+        warning = ("There is no uncertainty information for this orbit (" + "; ".join(hard + soft) + "), so "
+                   f"the position is only as good as the elements; errors of {size} are possible. "
+                   "Confirm with JPL Horizons.")
     elif soft:
-        warning = ("Treat this position as approximate (" + "; ".join(soft) + "). Errors of tens of "
-                   "arcseconds or more are possible; confirm with JPL Horizons, which reports the uncertainty.")
-    detail = dict(q or {})
+        warning = (f"Treat this position as approximate ({'; '.join(soft)}). Errors of {size} are possible; "
+                   "confirm with JPL Horizons, which reports the uncertainty.")
+    detail = dict(orb.get("quality") or {})
     detail.pop("q_au", None)
-    return {"level": level, "reasons": hard + soft, "warning": warning,
-            "years_from_epoch": round(years_epoch, 2),
-            "years_outside_observed_arc": None if outside is None else round(outside, 2), **detail}
+    detail.pop("neo", None)
+    out = {"level": level, "reasons": hard + soft, "warning": warning,
+           "years_from_epoch": round(years_epoch, 2),
+           "years_outside_observed_arc": None if outside is None else round(outside, 2),
+           "earth_distance_au": round(near_now, 6), **detail}
+    if closest:
+        out["closest_earth_approach_since_epoch"] = closest
+    return out
 
 
-# ---------------------------------------------------------------- geometry
+def _utc_iso(jd_tt):
+    t = datetime(2000, 1, 1, 12, tzinfo=timezone.utc) + timedelta(days=jd_tt - 2451545.0 - 69.184 / 86400)
+    return t.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def solar_elongation(ra, dec, obs):
+    """Angle (deg) between the Sun and a sky position, seen from an observer (jd, equatorial xyz)."""
+    _, (ox, oy, oz) = obs
+    sun = (-ox, -oy, -oz)
+    obj = (cos(radians(dec)) * cos(radians(ra)), cos(radians(dec)) * sin(radians(ra)), sin(radians(dec)))
+    norm = sqrt(sum(s * s for s in sun))
+    cosang = sum(s * o for s, o in zip(sun, obj)) / norm
+    return degrees(atan2(sqrt(max(0.0, 1 - cosang * cosang)), cosang))
+
+
+def observability(ra, dec, obs):
+    elong = solar_elongation(ra, dec, obs)
+    out = {"solar_elongation_deg": round(elong, 2)}
+    if elong < 30:
+        out["note"] = (f"Only {elong:.1f} degrees from the Sun: too close to the Sun to observe from the "
+                       "ground at night.")
+    elif elong < 50:
+        out["note"] = f"{elong:.1f} degrees from the Sun: observable only low in twilight."
+    return out
+
 
 def _earth(jd):
     """earth.bin interpolation as in sky_match, with the file read once."""
@@ -289,22 +457,26 @@ def _rate(orb, t, code):
     return east, north
 
 
-def predict_orbit(orbit: str, utc: str, observatory: str = "500") -> dict:
+def predict_orbit(orbit: str, utc: str, observatory: str = "500", solution: str = "auto") -> dict:
     """Predict where any orbit appears at a UTC time. orbit is a catalog designation or JSON
     elements (heliocentric J2000 ecliptic: epoch_jd, a_au or q_au, e < 1, i_deg, node_deg,
-    peri_deg, ma_deg or tp_jd). observatory is X05, W84 or 500 (geocenter). Two-body with light time."""
-    orb = parse_orbit(orbit)
+    peri_deg, ma_deg or tp_jd). observatory is X05, W84 or 500 (geocenter). Two-body with light time.
+    For a designation, solution is auto (the JPL orbit, or the MPC solution when its epoch is at
+    least a year closer to utc), primary or mpc. The result's reliability says how far to trust it;
+    pass on any warning."""
     t = _time(utc)
     code = (observatory or "500").strip().upper()
     if code not in SITES and code != "500":
-        raise ValueError("Use X05, W84 or 500 (geocentric).")
-    ra, dec, dist, r = position(orb, observer(t, code))
+        raise ValueError(f"Unsupported observatory {observatory!r}. Use X05, W84 or 500 (geocentric).")
+    orb = parse_orbit(orbit, solution, _jd_utc(t))
+    obs = observer(t, code)
+    ra, dec, dist, r = position(orb, obs)
     east, north = _rate(orb, t, code)
     rel = reliability(orb, [t])
     out = {"orbit": _summary(orb), "utc": t.isoformat().replace("+00:00", "Z"),
            "observatory": code, "ra_deg": ra, "dec_deg": dec, "delta_au": dist, "r_au": r,
            "motion": {"east_arcsec_h": east, "north_arcsec_h": north},
-           "reliability": rel,
+           "reliability": rel, "observability": observability(ra, dec, obs),
            "model": "Two-body heliocentric with light time" + ("" if code in SITES else ", geocentric")}
     if rel["warning"]:
         out = {"warning": rel["warning"], **out}
@@ -312,9 +484,20 @@ def predict_orbit(orbit: str, utc: str, observatory: str = "500") -> dict:
 
 
 def _summary(orb):
-    keys = ("label", "designation", "id", "source", "epoch_jd", "a_au", "e", "i_deg", "node_deg",
-            "peri_deg", "ma_deg", "tp_jd", "first_obs", "last_obs")
+    keys = ("label", "designation", "id", "source", "solution", "solution_note", "epoch_jd", "a_au", "e",
+            "i_deg", "node_deg", "peri_deg", "ma_deg", "tp_jd", "first_obs", "last_obs")
     return {k: orb.get(k) for k in keys if orb.get(k) is not None}
+
+
+def match_reliability(match, t):
+    """Reliability of the solution a Sky Match row was predicted from, at time t."""
+    try:
+        solution = "mpc" if match.get("solution_kind") == "mpc_alternate" else "primary"
+        rel = reliability(_catalog_orbit(f"id:{match['id']}", solution), [t])
+    except ValueError as exc:
+        return {"level": "unknown", "reasons": [str(exc)], "warning": None}
+    keep = ("level", "reasons", "warning", "condition_code", "years_from_epoch", "years_outside_observed_arc")
+    return {k: rel.get(k) for k in keep}
 
 
 def compare_orbit(orbit, first, t, code, radius, second=None, t2=None):

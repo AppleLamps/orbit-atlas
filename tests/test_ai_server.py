@@ -63,12 +63,28 @@ class McpServerTests(unittest.TestCase):
     def test_catalog_tools(self):
         eris = call("get_object", {"identifier": "(136199) Eris"})
         self.assertEqual((eris["matches"], eris["records"][0]["name"]), (1, "Eris"))
-        rows = call("search_catalog", {"filters": {"class": "TNO"}, "limit": 500})
-        self.assertEqual(len(rows), 100)  # capped per call
-        top = call("search_catalog", {"filters": {"class": "TNO"}, "order": "-q_au", "limit": 5})
-        page = call("search_catalog", {"filters": {"class": "TNO"}, "order": "-q_au", "limit": 3, "offset": 2})
+        capped = call("search_catalog", {"filters": {"class": "TNO"}, "limit": 500})
+        self.assertEqual((capped["returned"], len(capped["rows"]), capped["has_more"]), (100, 100, True))
+        top = call("search_catalog", {"filters": {"class": "TNO"}, "order": "-q_au", "limit": 5})["rows"]
+        page = call("search_catalog", {"filters": {"class": "TNO"}, "order": "-q_au", "limit": 3, "offset": 2})["rows"]
         self.assertEqual(page, top[2:])
         self.assertEqual([r["q_au"] for r in top], sorted((r["q_au"] for r in top), reverse=True))
+
+    def test_search_catalog_notes(self):
+        ranked = call("search_catalog", {"filters": {"class": "TNO", "gt_q_au": 50}, "order": "-q_au", "limit": 10})
+        self.assertEqual(ranked["snapshot_date"], "2026-12-13")
+        self.assertTrue(any("placeholders" in n for n in ranked["notes"]))
+        self.assertIn("unconstrained", [r["orbit_quality"] for r in ranked["rows"]])
+        real = call("search_catalog", {"filters": {"class": "TNO", "gt_q_au": 50, "max_condition_code": "5"},
+                                       "order": "-q_au", "limit": 10})
+        self.assertNotIn("unconstrained", [r["orbit_quality"] for r in real["rows"]])
+        sizes = call("search_catalog", {"filters": {"class": "TNO"}, "order": "-diameter_km", "limit": 5})
+        self.assertTrue(any("diameter_km is known for 13 of the 8,483" in n for n in sizes["notes"]))
+        nothing = call("search_catalog", {"filters": {"class": "Nonexistent"}})
+        self.assertEqual(nothing["rows"], [])
+        self.assertIn("Valid values", nothing["notes"][0])
+        self.assertTrue(call("search_catalog", {"filters": {"class": "TNO"}, "limit": 5})["has_more"])
+        self.assertFalse(call("search_catalog", {"filters": {"designation": "486958"}})["has_more"])
 
     def test_orbit_tools(self):
         p = call("predict_orbit", {"orbit": "486958", "utc": "2026-06-01T03:00:00Z", "observatory": "X05"})
