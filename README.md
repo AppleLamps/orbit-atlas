@@ -203,6 +203,7 @@ orbit-atlas/
 ├── orbit_atlas/            Python package (standard library only)
 │   ├── ai_server.py        MCP server for AI agents
 │   ├── atlas.py            Lookup, search, web server and CLI
+│   ├── ephemeris.py        Shared geometry: UTC, Earth and site positions, Kepler and light time
 │   ├── sky_match.py        Detection matching against TNO orbits
 │   ├── orbit_tools.py      Predictions and path searches for any orbit
 │   ├── itf_index.py        Builds the MPC unlinked-tracklet index

@@ -1,95 +1,17 @@
 """Offline two-body predictions for the catalog's trans-Neptunian objects."""
 
-from bisect import bisect_right
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
-from math import (
-    atan2, cos, degrees, dist, hypot, isfinite, prod, radians, remainder, sin, sqrt, tau,
-)
-from pathlib import Path
-import re
-import struct
+from datetime import timedelta
+from math import dist, hypot, isfinite
 
 from orbit_atlas.atlas import _has_table, connect, duplicates_for, flag_note
-
-EARTH_BIN = Path(__file__).resolve().parent.parent / "data" / "earth.bin"
-
-# MPC east longitude (degrees), rho cos(phi'), rho sin(phi') in Earth radii.
-SITES = {"X05": (289.25058, 0.864981, -0.500958),
-         "W84": (289.19358, 0.865572, -0.499793)}
-EARTH_RADIUS_AU = 6378.137 / 149597870.7
-LIGHT_DAYS_AU = 499.004783836 / 86400
-OBLIQUITY = radians(84381.448 / 3600)
-LEAPS = (197207, 197301, 197401, 197501, 197601, 197701, 197801, 197901,
-         198001, 198107, 198207, 198307, 198507, 198801, 199001, 199101,
-         199207, 199307, 199407, 199601, 199707, 199901, 200601, 200901,
-         201207, 201507, 201701)
+from orbit_atlas import ephemeris
+from orbit_atlas.ephemeris import SITES, observer as _observer, offset as _offset, parse_utc as _time
 
 
-UTC_TIME = re.compile(
-    r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,6}))?)?(?:Z|\+00:00)?"
-)
-
-
-def _time(value):
-    match = UTC_TIME.fullmatch(value) if isinstance(value, str) else None
-    if not match:
-        if isinstance(value, str) and re.search(r"[+-]\d\d:?\d\d$", value.strip()):
-            raise ValueError(f"Times must be UTC: convert {value} to UTC and end it with Z, "
-                             "as in 2026-06-01T03:00:00Z.")
-        raise ValueError(f"Could not read {value!r} as a time. Use a UTC midpoint such as 2026-06-01T03:00:00Z.")
-    # Built from the parts: datetime.fromisoformat on Python 3.10 accepts only
-    # 3 or 6 fractional digits, and the pattern above allows 1 to 6.
-    *parts, fraction = match.groups()
-    try:
-        t = datetime(*(int(p or 0) for p in parts), int((fraction or "").ljust(6, "0")),
-                     tzinfo=timezone.utc)
-    except ValueError:
-        raise ValueError(f"{value} is not a real UTC date and time.") from None
-    if not 1972 <= t.year < 2100:
-        raise ValueError("Earth positions cover 1972 through 2099 UTC.")
-    return t
-
-
-def _earth(jd):
-    """Eight-point Lagrange interpolation of ERFA epv00 samples (pipeline/build_earth.py)."""
-    index = (jd - 2441305.5) / 3
-    start = int(index) - 3
-    with EARTH_BIN.open("rb") as f:
-        f.seek(24 * start)
-        block = f.read(8 * 24)
-    if len(block) != 8 * 24:
-        raise ValueError("Incomplete earth.bin. Restore the bundled Earth positions.")
-    samples = struct.iter_unpack("<3d", block)
-    x = index - start
-    weights = [prod((x - j) / (i - j) for j in range(8) if j != i) for i in range(8)]
-    return tuple(sum(w * p for w, p in zip(weights, axis)) for axis in zip(*samples))
-
-
-def _observer(t, code):
-    utc = 2440587.5 + t.timestamp() / 86400
-    # TT approximates TDB to milliseconds. Assume no future leap seconds.
-    tai_utc = 10 + bisect_right(LEAPS, t.year * 100 + t.month)
-    jd = utc + (tai_utc + 32.184) / 86400
-    lon, r, z = SITES[code]
-    # Earth rotation angle with UT1 approximated by UTC, first-order pole precession.
-    angle = radians(lon) + tau * (0.779057273264 + 1.0027378119113545 * (utc - 2451545))
-    tilt = radians(0.5566) * (jd - 2451545) / 36525
-    x, y = r * cos(angle), r * sin(angle)
-    site = (x * cos(tilt) + z * sin(tilt), y, z * cos(tilt) - x * sin(tilt))
-    return jd, tuple(p + s * EARTH_RADIUS_AU for p, s in zip(_earth(jd), site))
-
-
-def _eccentric(mean, e):
-    """Solve Kepler's equation, starting outside the flat region near e = 1."""
-    mean = remainder(mean, tau)
-    angle = mean + (0.85 if mean >= 0 else -0.85) * e
-    for _ in range(30):
-        delta = (angle - e * sin(angle) - mean) / (1 - e * cos(angle))
-        angle -= delta
-        if abs(delta) < 1e-13:
-            return angle
-    raise ArithmeticError("Kepler solver did not converge")
+def _predict(row, obs):
+    """Astrometric RA and Dec (degrees) of a catalog orbit row."""
+    return ephemeris.position(row, obs)[:2]
 
 
 def _usable(row):
@@ -101,49 +23,6 @@ def _usable(row):
         and row["a_au"] > 0
         and row["period_days"] > 0
     )
-
-
-def _predict(row, observer):
-    jd, (ox, oy, oz) = observer
-    a, e = row["a_au"], row["e"]
-    node, peri, inc = map(radians, (row["node_deg"], row["peri_deg"], row["i_deg"]))
-    rate = tau / row["period_days"]
-    if row["ma_deg"] is None:
-        mean = rate * (jd - row["tp_jd"])
-    else:
-        mean = radians(row["ma_deg"]) + rate * (jd - row["epoch_jd"])
-
-    # Evaluate the body at emission, keeping the topocenter at reception.
-    delay = 0
-    for _ in range(5):
-        angle = _eccentric(mean - rate * delay, e)
-        u = a * (cos(angle) - e)
-        v = a * sqrt(1 - e * e) * sin(angle)
-        p = u * cos(peri) - v * sin(peri)
-        q = u * sin(peri) + v * cos(peri)
-        x = p * cos(node) - q * cos(inc) * sin(node)
-        y = p * sin(node) + q * cos(inc) * cos(node)
-        z = q * sin(inc)
-        dx = x - ox
-        dy = y * cos(OBLIQUITY) - z * sin(OBLIQUITY) - oy
-        dz = y * sin(OBLIQUITY) + z * cos(OBLIQUITY) - oz
-        updated = hypot(dx, dy, dz) * LIGHT_DAYS_AU
-        if abs(updated - delay) < 1e-10:
-            break
-        delay = updated
-    return degrees(atan2(dy, dx)) % 360, degrees(atan2(dz, hypot(dx, dy)))
-
-
-def _offset(first, second):
-    """Great-circle displacement in arcseconds along local east and north."""
-    dra = radians(second[0] - first[0])
-    d1, d2 = radians(first[1]), radians(second[1])
-    east = cos(d2) * sin(dra)
-    north = cos(d1) * sin(d2) - sin(d1) * cos(d2) * cos(dra)
-    dot = sin(d1) * sin(d2) + cos(d1) * cos(d2) * cos(dra)
-    length = hypot(east, north)
-    scale = degrees(atan2(length, dot)) * 3600 / length if length else 0
-    return east * scale, north * scale
 
 
 def _position(ra, dec):

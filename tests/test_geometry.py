@@ -5,6 +5,7 @@ import math
 import random
 import unittest
 
+from orbit_atlas import ephemeris as eph
 from orbit_atlas import itf_index as itf
 from orbit_atlas import orbit_tools as ot
 from orbit_atlas import sky_match as sky
@@ -30,7 +31,7 @@ class KeplerTests(unittest.TestCase):
         for e in (0.0, 0.1, 0.5, 0.9, 0.99, 0.999999):
             for mean in (-7.0, -math.pi, -1e-9, 0.0, 1e-9, 0.3, 3.0, math.pi, 10.0, 1000.0):
                 with self.subTest(e=e, mean=mean):
-                    angle = sky._eccentric(mean, e)
+                    angle = eph.eccentric_anomaly(mean, e)
                     residual = math.remainder(angle - e * math.sin(angle) - mean, math.tau)
                     self.assertLess(abs(residual), 1e-12)
 
@@ -77,14 +78,18 @@ class SkyOffsetTests(unittest.TestCase):
 
 
 class OrbitAgreementTests(unittest.TestCase):
-    def test_sky_match_and_orbit_tools_agree(self):
+    def test_sky_match_and_orbit_tools_share_one_ephemeris(self):
+        # Both modules once carried their own copy of this geometry; they must use ephemeris.
+        for name in ("observer", "position", "earth", "heliocentric"):
+            self.assertIs(getattr(ot, name), getattr(eph, name))
+        self.assertIs(sky._observer, eph.observer)
+        self.assertIs(sky._time, eph.parse_utc)
         t = sky._time(UTC)
         orb = ot.parse_orbit("486958")
         for code in ("X05", "W84"):
             with self.subTest(code=code):
-                a = ot.position(orb, ot.observer(t, code))[:2]
-                b = sky._predict(orb, sky._observer(t, code))
-                self.assertLess(separation(a, b), 1e-6)
+                obs = eph.observer(t, code)
+                self.assertEqual(sky._predict(orb, obs), eph.position(orb, obs)[:2])
 
     def test_mean_anomaly_and_perihelion_time_forms_agree(self):
         orb = ot.parse_orbit(ELEMENTS)
@@ -123,10 +128,10 @@ class OrbitAgreementTests(unittest.TestCase):
         for jd in (2444000.5, 2460862.0, 2470000.5):
             with self.subTest(jd=jd):
                 ra, dec, _, r = ot.position(orb, (jd, sun))
-                emitted = jd - r * ot.LIGHT_DAYS_AU  # orbit_tools corrects for light time
+                emitted = jd - r * eph.LIGHT_DAYS_AU  # ephemeris.position corrects for light time
                 x, y, z = duplicates._positions(A, np.array([0]), np.array([emitted]))[0]
-                eq = (x, y * math.cos(sky.OBLIQUITY) - z * math.sin(sky.OBLIQUITY),
-                      y * math.sin(sky.OBLIQUITY) + z * math.cos(sky.OBLIQUITY))
+                eq = (x, y * math.cos(eph.OBLIQUITY) - z * math.sin(eph.OBLIQUITY),
+                      y * math.sin(eph.OBLIQUITY) + z * math.cos(eph.OBLIQUITY))
                 other = (math.degrees(math.atan2(eq[1], eq[0])) % 360,
                          math.degrees(math.asin(eq[2] / math.dist(eq, sun))))
                 self.assertLess(separation((ra, dec), other), 1e-3)

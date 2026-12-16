@@ -8,7 +8,7 @@ along an orbit's predicted path. Standard library only.
 An orbit is a catalog designation or name, or JSON elements: heliocentric J2000 ecliptic
 epoch_jd, a_au (or q_au), e (below 1), i_deg, node_deg, peri_deg, and ma_deg (or tp_jd).
 Optional keys: label, and arc as [first_utc_date, last_utc_date] for the radius growth model.
-Predictions are two-body with light time. Leads from the ITF are never official linkages.
+Predictions are two-body with light time (orbit_atlas/ephemeris.py). Leads from the ITF are never official linkages.
 """
 
 import argparse
@@ -17,21 +17,19 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
 import re
-from math import atan2, cos, degrees, dist, hypot, isfinite, prod, radians, sin, sqrt, tau
-from pathlib import Path
+from math import atan2, cos, degrees, dist, hypot, isfinite, radians, sin, sqrt, tau
 import sqlite3
-import struct
 
 from orbit_atlas import itf_index as itf
 from orbit_atlas.atlas import _has_table, connect, duplicates_for, resolve
-from orbit_atlas.sky_match import (
-    EARTH_RADIUS_AU, LEAPS, LIGHT_DAYS_AU, OBLIQUITY, SITES, _eccentric, _offset, _time,
+from orbit_atlas.ephemeris import (
+    EARTH_FIRST_JD, EARTH_LAST_JD, SITES, earth, heliocentric, observer,
+    offset as _offset, parse_utc as _time, position,
 )
 from orbit_atlas.itf_query import _cells
 
 GAUSS = 0.01720209895
 EARTH_RADIUS_ARCSEC_AU = 8.794  # horizontal parallax in arcsec at 1 au
-_EARTH = None
 
 
 # ---------------------------------------------------------------- orbit input
@@ -250,25 +248,6 @@ def _years_outside(orb, jds):
     return max(max(first - jd, jd - last, 0) for jd in jds) / 365.25
 
 
-def _helio_eq(orb, jd):
-    """Heliocentric equatorial position (au) at a TT Julian date, without light time."""
-    a, e = orb["a_au"], orb["e"]
-    node, peri, inc = map(radians, (orb["node_deg"], orb["peri_deg"], orb["i_deg"]))
-    rate = tau / orb["period_days"]
-    mean = (rate * (jd - orb["tp_jd"]) if orb["ma_deg"] is None
-            else radians(orb["ma_deg"]) + rate * (jd - orb["epoch_jd"]))
-    angle = _eccentric(mean, e)
-    u, v = a * (cos(angle) - e), a * sqrt(1 - e * e) * sin(angle)
-    p, q = u * cos(peri) - v * sin(peri), u * sin(peri) + v * cos(peri)
-    x = p * cos(node) - q * cos(inc) * sin(node)
-    y = p * sin(node) + q * cos(inc) * cos(node)
-    z = q * sin(inc)
-    return x, y * cos(OBLIQUITY) - z * sin(OBLIQUITY), y * sin(OBLIQUITY) + z * cos(OBLIQUITY)
-
-
-EARTH_FIRST_JD, EARTH_LAST_JD = 2441317.5, 2488069.5  # 1972-01-01 to 2100-01-01
-
-
 def _closest_earth_approach(orb, jd_from, jd_to):
     """(distance au, TT JD) of the closest approach to Earth between two dates, by sampling.
     Only the part inside the Earth ephemeris (1972 to 2099) is searched."""
@@ -278,7 +257,7 @@ def _closest_earth_approach(orb, jd_from, jd_to):
     step = max(0.5, (hi - lo) / 4000)
     best, when, jd = None, None, lo
     while True:
-        d = dist(_helio_eq(orb, jd), _earth(jd))
+        d = dist(heliocentric(orb, jd), earth(jd))
         if best is None or d < best:
             best, when = d, jd
         if jd >= hi:
@@ -288,12 +267,12 @@ def _closest_earth_approach(orb, jd_from, jd_to):
     a, b = max(lo, when - step), min(hi, when + step)
     for _ in range(40):
         m1, m2 = a + (b - a) / 3, b - (b - a) / 3
-        if dist(_helio_eq(orb, m1), _earth(m1)) < dist(_helio_eq(orb, m2), _earth(m2)):
+        if dist(heliocentric(orb, m1), earth(m1)) < dist(heliocentric(orb, m2), earth(m2)):
             b = m2
         else:
             a = m1
     when = (a + b) / 2
-    return dist(_helio_eq(orb, when), _earth(when)), when
+    return dist(heliocentric(orb, when), earth(when)), when
 
 
 def _intrinsic(orb):
@@ -395,9 +374,9 @@ def _orbit_uncertainty(orb, jds):
         gap = _years_since_observed(orb, jd)
         if gap is None:
             return None, None
-        helio = _helio_eq(orb, jd)
+        helio = heliocentric(orb, jd)
         r = sqrt(sum(x * x for x in helio))
-        delta = dist(helio, _earth(jd)) if EARTH_FIRST_JD <= jd < EARTH_LAST_JD - 4 else r
+        delta = dist(helio, earth(jd)) if EARTH_FIRST_JD <= jd < EARTH_LAST_JD - 4 else r
         if source == "sigma_a_au":
             n_deg_year = 360.0 / (orb["period_days"] / 365.25)
             drift = 1.5 * sigma_a / orb["a_au"] * n_deg_year * max(gap, 0.25) * 3600
@@ -437,8 +416,8 @@ def model_error_estimate(orb, jds):
         years = abs(jd - orb["epoch_jd"]) / 365.25
         shift = (min(1e-3 * years * years, 0.012 * years) if q < 7
                  else min(6e-4 * years * years, 0.002 * years))
-        helio = _helio_eq(orb, jd)
-        delta = (dist(helio, _earth(jd)) if EARTH_FIRST_JD <= jd < EARTH_LAST_JD - 4
+        helio = heliocentric(orb, jd)
+        delta = (dist(helio, earth(jd)) if EARTH_FIRST_JD <= jd < EARTH_LAST_JD - 4
                  else sqrt(sum(x * x for x in helio)))
         worst = max(worst, shift / max(delta, 1e-6) * 206264.8)
     return min(worst, MAX_ARCSEC)
@@ -458,7 +437,7 @@ def reliability(orb, times):
     level, hard, soft = _intrinsic(orb)
 
     # 1. Earth encounters break a two-body model whatever the orbit quality.
-    near_now = min(dist(_helio_eq(orb, jd), _earth(jd)) for jd in jds)
+    near_now = min(dist(heliocentric(orb, jd), earth(jd)) for jd in jds)
     target = max(jds) if max(jds) > orb["epoch_jd"] else min(jds)
     approach = _closest_earth_approach(orb, orb["epoch_jd"], target)
     closest = None
@@ -565,68 +544,6 @@ def observability(ra, dec, obs):
     elif elong < 50:
         out["note"] = f"{elong:.1f} degrees from the Sun: observable only low in twilight."
     return out
-
-
-def _earth(jd):
-    """earth.bin interpolation as in sky_match, with the file read once."""
-    global _EARTH
-    if _EARTH is None:
-        _EARTH = (Path(__file__).resolve().parent.parent / "data" / "earth.bin").read_bytes()
-    index = (jd - 2441305.5) / 3
-    start = int(index) - 3
-    block = _EARTH[24 * start: 24 * (start + 8)]
-    if start < 0 or len(block) != 192:
-        raise ValueError("Earth positions cover 1972 through 2099 UTC.")
-    samples = list(struct.iter_unpack("<3d", block))
-    x = index - start
-    weights = [prod((x - j) / (i - j) for j in range(8) if j != i) for i in range(8)]
-    return tuple(sum(w * p[axis] for w, p in zip(weights, samples)) for axis in range(3))
-
-
-def observer(t, code="500"):
-    """(TT Julian date, equatorial heliocentric position in au) for an MPC site or the geocenter."""
-    utc = 2440587.5 + t.timestamp() / 86400
-    jd = utc + (10 + bisect_right(LEAPS, t.year * 100 + t.month) + 32.184) / 86400
-    earth = _earth(jd)
-    if code not in SITES:
-        return jd, earth
-    lon, r, z = SITES[code]
-    angle = radians(lon) + tau * (0.779057273264 + 1.0027378119113545 * (utc - 2451545))
-    tilt = radians(0.5566) * (jd - 2451545) / 36525
-    x, y = r * cos(angle), r * sin(angle)
-    site = (x * cos(tilt) + z * sin(tilt), y, z * cos(tilt) - x * sin(tilt))
-    return jd, tuple(p + s * EARTH_RADIUS_AU for p, s in zip(earth, site))
-
-
-def position(orb, obs):
-    """Astrometric RA, Dec (deg), observer distance and heliocentric distance (au)."""
-    jd, (ox, oy, oz) = obs
-    a, e = orb["a_au"], orb["e"]
-    node, peri, inc = map(radians, (orb["node_deg"], orb["peri_deg"], orb["i_deg"]))
-    rate = tau / orb["period_days"]
-    if orb["ma_deg"] is None:
-        mean = rate * (jd - orb["tp_jd"])
-    else:
-        mean = radians(orb["ma_deg"]) + rate * (jd - orb["epoch_jd"])
-    delay = 0.0
-    for _ in range(6):
-        angle = _eccentric(mean - rate * delay, e)
-        u = a * (cos(angle) - e)
-        v = a * sqrt(1 - e * e) * sin(angle)
-        p = u * cos(peri) - v * sin(peri)
-        q = u * sin(peri) + v * cos(peri)
-        x = p * cos(node) - q * cos(inc) * sin(node)
-        y = p * sin(node) + q * cos(inc) * cos(node)
-        z = q * sin(inc)
-        dx = x - ox
-        dy = y * cos(OBLIQUITY) - z * sin(OBLIQUITY) - oy
-        dz = y * sin(OBLIQUITY) + z * cos(OBLIQUITY) - oz
-        dist = hypot(dx, dy, dz)
-        updated = dist * LIGHT_DAYS_AU
-        if abs(updated - delay) < 1e-10:
-            break
-        delay = updated
-    return degrees(atan2(dy, dx)) % 360, degrees(atan2(dz, hypot(dx, dy))), dist, hypot(x, y, z)
 
 
 def _rate(orb, t, code):

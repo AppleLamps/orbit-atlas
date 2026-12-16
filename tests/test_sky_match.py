@@ -3,6 +3,7 @@
 import math
 import unittest
 
+from orbit_atlas import ephemeris as eph
 from orbit_atlas import sky_match as sky
 
 UTC = "2026-06-01T03:00:00Z"
@@ -65,7 +66,7 @@ class SkyMatchTests(unittest.TestCase):
         self.assertAlmostEqual(north, 0, places=3)
         self.assertAlmostEqual(math.hypot(*sky._offset((0, 90), (180, 89))), 3600)
         e = 0.999589840267
-        angle = sky._eccentric(1e-6, e)
+        angle = eph.eccentric_anomaly(1e-6, e)
         self.assertAlmostEqual(angle - e * math.sin(angle), 1e-6, places=14)
 
     def test_bad_requests(self):
