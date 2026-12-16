@@ -130,6 +130,59 @@ class PathSearchTests(unittest.TestCase):
                 self.assertEqual(ot.itf_path_search("486958", "2020-04-25", "2020-05-10")["status"],
                                  "not_installed")
 
+    def test_chance_control(self):
+        orb = ot.parse_orbit("486958")
+        def track(name, shift, t, north=0.0):
+            # Two observations an hour apart on a (shifted) predicted path, north arcsec off it.
+            out = []
+            for when in (t, t + timedelta(hours=1)):
+                ra, dec = ot.position(orb, ot.observer(when, "W84"))[:2]
+                ra, dec = shift(ra, dec)
+                out.append(mpc80(name, when, ra, dec + north / 3600))
+            return out
+        same = ot._ecliptic_shift(0)
+        t = sky._time("2020-05-02T05:00:00Z")
+        rows = (track("real", same, t) + track("near4", same, t + timedelta(days=2), north=4)
+                + track("plant1", ot._ecliptic_shift(1), t, north=3)
+                + track("plant2", ot._ecliptic_shift(-1), t + timedelta(days=1), north=3))
+        with TemporaryDirectory() as root:
+            gz, db = Path(root) / "f.gz", Path(root) / "itf.sqlite3"
+            with gzip.open(gz, "wb") as f:
+                f.write(b"\n".join(rows))
+            itf.build(gz, db, minimum=1, source_time="fixture")
+            with patch("orbit_atlas.itf_index.location", return_value=db):
+                plain = ot.itf_path_search("486958", "2020-04-25", "2020-05-10", radius_arcsec=5)
+                self.assertNotIn("chance_control", plain)
+                self.assertNotIn("chance_leads_as_close", plain["leads"][0])
+                r = ot.itf_path_search("486958", "2020-04-25", "2020-05-10", radius_arcsec=5, control_paths=4)
+                c = r["chance_control"]
+                self.assertEqual([p["offset_deg"] for p in c["per_path"]], [1, -1, 2, -2])
+                self.assertEqual([p["motion_consistent"] for p in c["per_path"]], [1, 1, 0, 0])
+                self.assertEqual(c["expected_chance_leads"]["motion_consistent"], 0.5)
+                self.assertEqual(c["zero_means_below"], 0.75)
+                self.assertGreater(c["closest_to_real_path_deg"], c["minimum_clearance_deg"])
+                # The planted tracklets sit 3" (0.6 radius) from their paths: chance matches "near4"
+                # at 4" but not "real", on the prediction.
+                chance = {l["tracklet"]: l["chance_leads_as_close"] for l in r["leads"]}
+                self.assertEqual(chance, {"real": 0.0, "near4": 0.5})
+                self.assertEqual([l["tracklet"] for l in plain["leads"]], [l["tracklet"] for l in r["leads"]])
+                # A radius of degrees pushes control paths beyond 60 degrees of longitude.
+                wide = ot.itf_path_search("486958", "2020-04-25", "2020-05-10", radius_arcsec=7200,
+                                          max_radius_arcsec=36000, growth_arcsec_per_day=3600,
+                                          control_paths=8)["chance_control"]
+                self.assertTrue(wide["skipped_offsets_deg"])
+                self.assertTrue(all(abs(p["offset_deg"]) <= 60 for p in wide["per_path"]))
+        for bad in (1, 3, 26, -2, 2.5):
+            with self.subTest(control_paths=bad), self.assertRaises(ValueError):
+                ot.itf_path_search("486958", "2020-04-25", "2020-05-10", control_paths=bad)
+
+    def test_ecliptic_shift_keeps_latitude(self):
+        for ra, dec in ((298.36, -19.14), (10.0, 60.0), (180.0, -5.0)):
+            moved = ot._ecliptic_shift(3)(ra, dec)
+            self.assertAlmostEqual(ot._ecliptic_latitude(*moved), ot._ecliptic_latitude(ra, dec), places=9)
+            back = ot._ecliptic_shift(-3)(*moved)
+            self.assertLess(math.hypot(*sky._offset((ra, dec), back)), 1e-6)
+
     def test_old_index_upgrade(self):
         orb = ot.parse_orbit("486958")
         t = sky._time("2020-05-01T05:00:00Z")

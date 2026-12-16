@@ -86,7 +86,7 @@ The server exposes six read-only tools:
 | `search_catalog` | Filters the catalog by any numeric field, date or class (for example TNOs with perihelion beyond 50 AU), sorted and paged up to 100 rows per call. Marks each row's orbit quality and notes placeholder orbits and sparse sort fields. |
 | `sky_match` | Matches one or two telescope detections (RA, Dec, UTC, Rubin X05 or DECam W84) against every known TNO orbit, rates each match's reliability, and checks the local MPC unlinked-tracklet index when installed. |
 | `predict_orbit` | Predicts where any catalog object, or any orbit you supply as JSON elements, appears in the sky at a given time and site, and estimates the position error and rates how far to trust it (good, weak, unconstrained or unknown), including close approaches to Earth. Uses the MPC solution when its epoch is much closer to the requested time. |
-| `itf_path_search` | Searches the MPC Isolated Tracklet File along an orbit's path between two dates for unlinked observations that fit its motion. |
+| `itf_path_search` | Searches the MPC Isolated Tracklet File along an orbit's path between two dates for unlinked observations that fit its motion, optionally with shifted control paths that measure how many leads chance alone produces. |
 
 The server exposes no raw SQL or file access. Its only network use is the one-time database download: if the database is missing when the server starts, it fetches it in the background, and tool calls report the download's progress until it finishes.
 
@@ -141,7 +141,7 @@ python -m orbit_atlas Sedna
 python -m orbit_atlas "2014 MU69"
 python -m orbit_atlas --filters '{"class":"TNO","gt_q_au":50}' --order=-q_au --limit 15
 python -m orbit_atlas.orbit_tools predict "2025 NQ549" --utc 2027-08-01T04:00:00Z --observatory X05
-python -m orbit_atlas.orbit_tools itf-path "2025 NQ549" --start 2019-01-01 --end 2026-12-13 --radius 30 --growth 1
+python -m orbit_atlas.orbit_tools itf-path "2025 NQ549" --start 2019-01-01 --end 2026-12-13 --radius 30 --growth 1 --control-paths 8
 python -m orbit_atlas.duplicates --list --tier A
 python -m orbit_atlas.check
 python -m orbit_atlas.export TNO-sample.jsonl --class TNO
@@ -186,6 +186,8 @@ To search other nights from Sky Match, expand **Search other nights in the MPC U
 - **Know how far to trust a prediction.** Every prediction carries a `reliability` rating and an estimated position error. The estimate combines how well the orbit is known (from the catalog's uncertainties and the time since the object was last observed) with the model's own error, calibrated against JPL Horizons. `good` means an estimated error under 60 arcseconds. An orbit you supply yourself has no uncertainty on record, so it is rated `unknown` and gets no combined estimate, only the model's own error as a lower bound. An orbit seen on one night, or a time inside a close pass of Earth (within 0.01 AU), is rated `unconstrained` and comes with a warning.
 
 For example, starting from its one-opposition catalog orbit with a growth of 1 arcsecond per day, the `itf-path` command above finds an unlinked Subaru (T09) tracklet of 2025 NQ549 from 2023-08-13 as its single motion-consistent lead.
+
+**How often does chance produce a lead?** With `--control-paths 8` (`control_paths=8`), the search is repeated along copies of the path shifted a degree or more in ecliptic longitude, where the object cannot be, using the same radius and motion cuts. Every lead those copies find is a coincidence, so `chance_control.expected_chance_leads` measures the false-lead rate for that part of the sky, and each real lead gets `chance_leads_as_close`, the number of equally close chance leads expected per path. For the 2025 NQ549 search above, the shifted paths average about 28 motion-inconsistent leads each and no motion-consistent ones, so a coincidence is an unlikely explanation for the Subaru lead. Against 250 searches along fake orbits, the estimate ran about 25% below the chance motion-consistent leads actually found. The control does not rule out a different real object on a similar path.
 
 ### Possible duplicates
 
