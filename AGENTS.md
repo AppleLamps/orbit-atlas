@@ -2,7 +2,9 @@
 
 ## Answering questions with the catalog
 
-Use the MCP server (`orbit_atlas/ai_server.py`) when it is connected; call `describe_catalog` first. Without MCP, import the package from the repository root (`from orbit_atlas.atlas import lookup, search`) or run read-only SQL on `data/solar_system.sqlite`. Read [AI-GUIDE.md](AI-GUIDE.md) before interpreting results: it covers identifiers, units, primary and alternate orbit solutions, and how to report candidates.
+Read [AI-GUIDE.md](AI-GUIDE.md) first. Its "Start here" section maps each kind of question to a tool, and its workflows say how to call the tools and report what they return. Use the MCP server (`orbit_atlas/ai_server.py`) when it is connected and call `describe_catalog` first. Without MCP, the same functions are importable from the repository root (`orbit_atlas.atlas`, `orbit_atlas.orbit_tools`, `orbit_atlas.sky_match`), and the guide lists command-line equivalents; read-only SQL on `data/solar_system.sqlite` answers aggregate questions.
+
+When you change a tool, update its MCP description in `ai_server.py` (agents connected over MCP see only that and the server instructions, never this repository) and the guide together.
 
 ## Working on the code
 

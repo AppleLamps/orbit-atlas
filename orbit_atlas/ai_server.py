@@ -3,6 +3,9 @@
 Install the one dependency with  python -m pip install "mcp>=1.12,<2"
 Start it with  python -m orbit_atlas.ai_server  from the repository root,
 or point an MCP client at this file's absolute path.
+
+The server instructions and tool descriptions below are written for AI agents that see
+only this server, not the repository: keep them self-contained.
 """
 
 import sys
@@ -12,34 +15,118 @@ if __package__ in (None, ""):
     # Started by file path, as MCP client configs do: make the package importable.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import json
+from typing import Annotated
+
 from mcp.server.fastmcp import FastMCP
+from pydantic import Field
+
+from orbit_atlas import itf_index
+from orbit_atlas import orbit_tools
+from orbit_atlas import sky_match as sky
 from orbit_atlas.atlas import (coverage, lookup, search, fields, snapshot_date, text_values, DATA,
                                _date_key, dates, numeric)
-from orbit_atlas.sky_match import sky_match
-from orbit_atlas.orbit_tools import itf_path_search, orbit_quality, predict_orbit
+from orbit_atlas.orbit_tools import orbit_quality
 from orbit_atlas.fetch import DB, missing_message, start_background_fetch
-import json
 
-mcp = FastMCP("Orbit Atlas")
-mcp.tool()(sky_match)
-mcp.tool()(predict_orbit)
-mcp.tool()(itf_path_search)
+GUIDE = Path(__file__).resolve().parent.parent / "AI-GUIDE.md"
+
+INSTRUCTIONS = """\
+Orbit Atlas is an offline snapshot of about 1.6 million solar-system bodies (JPL SBDB and the \
+Minor Planet Center), an orbit integrator for sky positions, and an optional local index of the MPC \
+Isolated Tracklet File (ITF: observations not yet linked to any known object). Nothing is live and \
+nothing goes to the internet. Call describe_catalog once first: it gives the snapshot date, fields, \
+units and whether the ITF index is installed.
+
+Pick the tool by the question:
+- What is this object; its orbit, size, observation dates, other names -> get_object.
+- Which objects, or how many, meet conditions (TNOs with q > 50 AU, comets with i > 90) -> \
+search_catalog; total_matching is the count.
+- Where is an object, or an orbit given as elements, in the sky at a time -> predict_orbit.
+- A moving source measured at RA/Dec by Rubin (X05) or DECam (W84): is it a known TNO? -> \
+sky_match. It checks TNOs only; a main-belt asteroid or comet never matches there.
+- Was an object, or a candidate orbit, observed on other nights in unlinked survey data \
+(precovery, recovery, linking a short arc) -> itf_path_search, with control_paths=8 to measure \
+how many leads chance alone gives.
+Questions the tools cannot answer: live or current orbits, sky searches over all object classes \
+at once, sites other than X05, W84 and the geocenter (500), and official identifications. Say so and \
+suggest JPL Horizons or the MPC.
+
+How to use the answers:
+- Name objects by designation or id:N after a lookup; names can be shared (Io is a moon and an \
+asteroid). When get_object returns several matches, pick one by designation or ask.
+- Give times in UTC, ISO 8601 ending in Z (2026-06-01T03:00:00Z). Convert local times first.
+- State snapshot_date, and the ITF snapshot date for ITF results.
+- Every prediction has reliability.level (good, weak, unconstrained, unknown) and \
+position_error_arcsec_estimate. Pass on any warning. Quote positions no more precisely than \
+that estimate, and never give an unconstrained or unknown position as where the object is.
+- A missing match is never evidence of a discovery, and an ITF lead or Sky Match candidate is \
+never an official identification. Report a lead with separation_arcsec, search_radius_arcsec and, \
+when measured, chance_leads_as_close.
+- Read every notes, note and message field before answering: they flag placeholder orbits, \
+sparse fields, partial coverage and ambiguous names.
+The full guide is the orbit-atlas://guide resource when your client reads resources."""
+
+mcp = FastMCP("Orbit Atlas", instructions=INSTRUCTIONS)
+
+# Parameter types shared by the tools. Descriptions become each argument's schema description.
+Orbit = Annotated[str | dict, Field(description=(
+    "A catalog object: name, designation or id:N (resolve ambiguous names with get_object "
+    "first). Or an orbit as JSON heliocentric J2000 ecliptic elements, as an object or as text: "
+    "epoch_jd (TDB), a_au or q_au, e (< 1), i_deg, node_deg, peri_deg, and ma_deg or tp_jd; "
+    "optional label, and arc as [first_utc_date, last_utc_date] of the observations."))]
+Utc = Annotated[str, Field(description=(
+    "UTC time, ISO 8601 ending in Z, such as 2026-06-01T03:00:00Z. A bare date YYYY-MM-DD "
+    "means 00:00 UTC. Years 1972 to 2099."))]
+
+
+@mcp.resource("orbit-atlas://guide", name="Orbit Atlas guide", mime_type="text/markdown",
+              description="How to choose tools, read results and report them.")
+def guide() -> str:
+    return GUIDE.read_text(encoding="utf-8")
 
 
 @mcp.tool()
 def describe_catalog() -> dict:
-    """Catalog coverage, field names, filter conventions and units. Call before searching."""
+    """Call once before anything else. Returns snapshot_date (state it with every answer),
+    object counts, searchable field names, filter syntax, units, which tool answers which
+    question (tools), and whether the local ITF index for itf_path_search is installed (itf)."""
+    try:
+        path = itf_index.location()
+        if path.is_file():
+            from contextlib import closing
+            with closing(itf_index.connect(path)) as db:
+                meta = itf_index.metadata(db)
+            itf = {"status": "installed", "observations": meta.get("observations"),
+                   "covers_utc": [meta.get("first_utc"), meta.get("last_utc")],
+                   "downloaded": meta.get("source_modified")}
+        else:
+            itf = {"status": "not_installed",
+                   "note": "itf_path_search and Sky Match's ITF check need it. The user can build it with "
+                           "python -m orbit_atlas.itf_index (about 4 GB of disk)."}
+    except Exception as exc:  # a broken index must not break the catalog description
+        itf = {"status": "unavailable", "note": str(exc)}
     return {
         "snapshot_date": snapshot_date() if DB.exists() else None,
         "snapshot_note": "Orbits and coverage are as of snapshot_date (UTC) and never update by themselves. State this date when you report results.",
         "snapshot": json.loads((DATA / "counts.json").read_text()),
         "database": "ready" if DB.exists() else missing_message(),
+        "itf": itf,
+        "tools": {
+            "get_object": "Facts about one named object: orbit, size, observation dates, aliases, the MPC's independent orbit, possible duplicate records.",
+            "search_catalog": "Lists or counts objects meeting conditions on the fields below. total_matching is the exact count.",
+            "predict_orbit": "Sky position (RA/Dec J2000), distance and motion of one object or supplied orbit at a UTC time, from X05, W84 or the geocenter (500), with a reliability rating.",
+            "sky_match": "Which cataloged TNOs lie near a measured position from X05 or W84; TNOs only. Also checks the ITF near the exposure.",
+            "itf_path_search": "Unlinked ITF tracklets along an object's or orbit's predicted path between two dates; control_paths measures the chance-lead rate.",
+        },
         "fields": fields,
         "sky_match": "Offline primary and MPC TNO predictions for X05/W84 (two-body screen, then the Sun-and-planets model for candidates), and local ITF matching. Use J2000 degrees, UTC midpoints and a radius in arcseconds.",
         "orbit_tools": "predict_orbit gives the position of any orbit (catalog designation or JSON heliocentric elements) at a UTC time from X05, W84 or the geocenter. For a designation it uses the JPL orbit, or the MPC solution when that epoch is at least a year closer to the time (solution='primary' or 'mpc' forces one); orbit.solution_note says when it switched. Its observability block gives the solar elongation and says when an object is too close to the Sun to observe. itf_path_search searches the local MPC Isolated Tracklet File along that orbit's path between two dates, with a radius that can grow outside the observed arc, and tests each tracklet's motion; with control_paths (8 is a good start) it also searches shifted copies of the path and reports chance_control.expected_chance_leads and each lead's chance_leads_as_close, the number of equally close chance leads per path (near or above 1 means a coincidence explains the lead as easily). sky_match accepts the same orbit input and reports it as supplied_orbit. Leads are not official linkages. Every prediction carries reliability: level (good, weak, unconstrained or unknown) and position_error_arcsec_estimate, which combines the orbit-fit uncertainty since the last observation with the model's own error. Positions integrate the orbit under the Sun and planets up to 100 years from the epoch (hundredths of an arcsec for most objects, arcseconds for comets and near-Earth objects years out) and fall back to two-body beyond that; the model field names the model used. good means an estimated error under 60 arcsec; unknown means there is no uncertainty for that orbit (a supplied orbit, or a catalog orbit without one), and position_error_arcsec_estimate is then null with model_error_arcsec_estimate as a lower bound. When a warning is present, pass it on, and never report an unconstrained position as a location. Sky Match rows carry the same reliability for the solution they were predicted from.",
         "duplicates": "get_object and sky_match results may list possible_duplicates: other records that may be the same body because JPL and MPC have not linked them yet. Evidence 'position' means a short-arc object lies within 60 arcsec (heliocentric) of the other orbit at its observation midpoint; tier A is under 10 arcsec. 'mpc_extended_link' and 'curated' come from MPC. These are candidates, not official identifications. snapshot.possible_duplicate_pairs counts pairs; possible_duplicates_by_evidence counts evidence rows, and a pair can carry two kinds of evidence, so those can sum to more than the pair count. orbit_flags lists MPC solutions that Sky Match ignores.",
         "units": "au, degrees, days, km. JD TDB for epochs. Moon elements are planet-centered. See additional_orbits for frame.",
         "times": "Give times in UTC, ending in Z (2026-06-01T03:00:00Z). A time without a zone is read as UTC; convert any other offset first.",
+        "observatories": {"X05": "Vera C. Rubin Observatory (LSST), Cerro Pachon", "W84": "DECam on the Blanco 4 m, Cerro Tololo",
+                          "500": "the geocenter (predict_orbit only)"},
         "filters": 'Use exact keys or min_, max_, lt_, gt_ prefixes. Example {"class":"TNO","gt_q_au":50}. Dates YYYY-MM-DD (or YYYY, YYYY-MM). Multiple filters are AND. latest_obs includes MPC. last_obs, arc_days and n_obs use the primary solution only. Null means unknown. The inactive/short-arc lists do not establish novelty.',
         "kinds": [
             "planet",
@@ -54,8 +141,14 @@ def describe_catalog() -> dict:
 
 
 @mcp.tool()
-def get_object(identifier: str) -> dict:
-    """Exact name, designation, provisional ID, spk:number, naif:number, or id:number. Up to 20 matching records with alternate solutions and aliases. Always check matches."""
+def get_object(identifier: Annotated[str, Field(description=(
+        "Exact name (Sedna), designation (2003 VB12, 90377, (136199) Eris), packed designation "
+        "(K14M69U), spk:N, naif:N or id:N. Case-insensitive; no fuzzy matching."))]) -> dict:
+    """Look up one object by exact identifier. Returns up to 20 matching records with the
+    primary (JPL) orbit, the MPC's independent orbit, physical data, observation dates, aliases
+    and possible duplicate records. Check matches: a shared name (Io) returns several records,
+    and then you choose one by designation before using its orbit. Use search_catalog for
+    questions about many objects."""
     if not identifier or not identifier.strip():
         raise ValueError("Enter a name, designation or ID.")
     result = lookup(identifier)
@@ -69,9 +162,22 @@ def get_object(identifier: str) -> dict:
 
 @mcp.tool()
 def search_catalog(
-    filters: dict, order: str = "id", limit: int = 20, offset: int = 0
+    filters: Annotated[dict, Field(description=(
+        'Conditions, all of which must hold. Keys are field names from describe_catalog, exact '
+        '({"class": "TNO"}) or with a prefix min_, max_ (inclusive), gt_, lt_ (strict): '
+        '{"class": "TNO", "gt_q_au": 50, "max_condition_code": 5}. Dates as YYYY-MM-DD, YYYY-MM '
+        "or YYYY. Pass {} for no filter."))],
+    order: Annotated[str, Field(description=(
+        "Field to sort by; prefix - for descending (-q_au). Objects missing the field sort last."))] = "id",
+    limit: Annotated[int, Field(description="Rows to return, at most 100.")] = 20,
+    offset: Annotated[int, Field(description="Rows to skip, for paging while has_more is true.")] = 0,
 ) -> dict:
-    """Filter numeric properties, dates and classes. Prefix a sort field with - for descending. Use describe_catalog first. Max 100 rows per call; page with offset while has_more is true. Each row carries orbit_quality (good, weak, unconstrained or unknown); unconstrained elements are placeholders. Read notes before answering: they flag placeholder orbits and sparse sort fields."""
+    """List or count objects that meet conditions. total_matching is the exact number of
+    objects matching the filters, so a count needs only one call (limit 1). rows holds one page
+    (at most 100); page with offset while has_more is true. Each row carries orbit_quality
+    (good, weak, unconstrained or unknown); unconstrained elements are placeholders, and extreme
+    values (largest q_au, a_au) are often placeholders. Read notes before answering: they flag
+    placeholder orbits, sparse sort fields and impossible filters."""
     asked, limit = int(limit), min(int(limit), 100)
     rows = search(filters, order, limit + 1, offset)
     has_more = len(rows) > limit
@@ -130,10 +236,98 @@ def search_catalog(
             elif not total:
                 notes.append("No object matches these filters together. Null fields never match a comparison, "
                              "and MPC-derived fields are withheld for objects whose MPC fit is flagged.")
-    out = {"rows": rows, "returned": len(rows), "has_more": has_more, "snapshot_date": snapshot_date()}
+    out = {"rows": rows, "returned": len(rows), "has_more": has_more,
+           "total_matching": coverage(filters, "id")[1], "snapshot_date": snapshot_date()}
     if notes:
         out["notes"] = notes
     return out
+
+
+@mcp.tool()
+def predict_orbit(
+    orbit: Orbit,
+    utc: Utc,
+    observatory: Annotated[str, Field(description=(
+        "X05 (Rubin Observatory), W84 (DECam, Cerro Tololo) or 500 (the geocenter). No other sites."))] = "500",
+    solution: Annotated[str, Field(description=(
+        "For a catalog object: auto (the JPL orbit, or the MPC solution when its epoch is at least a "
+        "year closer to utc), primary (JPL) or mpc."))] = "auto",
+) -> dict:
+    """Where an object, or an orbit given as elements, appears in the sky at a UTC time: RA and
+    Dec (astrometric J2000 degrees), distances (delta_au from the observer, r_au from the Sun),
+    motion (arcsec/hour east and north) and solar elongation. The orbit is integrated under the
+    Sun and planets. reliability.level and position_error_arcsec_estimate say how far to trust
+    it: quote the position no more precisely than that estimate, pass on any warning, and never
+    give an unconstrained or unknown position as the object's location. For checking a
+    measured detection against all known TNOs use sky_match instead."""
+    return orbit_tools.predict_orbit(orbit, utc, observatory, solution)
+
+
+@mcp.tool()
+def sky_match(
+    ra_deg: Annotated[float, Field(description="Measured right ascension, astrometric J2000, decimal degrees.")],
+    dec_deg: Annotated[float, Field(description="Measured declination, astrometric J2000, decimal degrees.")],
+    utc: Annotated[str, Field(description="UTC midpoint of the exposure, ISO 8601 ending in Z (2026-06-01T03:00:00Z).")],
+    observatory: Annotated[str, Field(description="X05 (Rubin Observatory) or W84 (DECam). The geocenter is not accepted.")],
+    radius_arcsec: Annotated[float, Field(description=(
+        "Search radius at the first exposure, arcsec. 60 suits most TNOs; a match's "
+        "position_error_arcsec_estimate can be larger for poorly known orbits."))],
+    ra2_deg: Annotated[float | None, Field(description="Second exposure RA, same object and site. Give all three second-exposure fields or none.")] = None,
+    dec2_deg: Annotated[float | None, Field(description="Second exposure Dec.")] = None,
+    utc2: Annotated[str | None, Field(description="Second exposure UTC midpoint.")] = None,
+    limit: Annotated[int, Field(description="Matches to return, at most 100; total counts all.")] = 30,
+    itf_waypoints: Annotated[str | None, Field(description=(
+        "Optional extra ITF checks: newline-separated UTC,station,RA,Dec[,east_arcsec_h,north_arcsec_h] "
+        "rows built from genuine predictions."))] = None,
+    orbit: Annotated[str | dict | None, Field(description=(
+        "Optional object or orbit (as for predict_orbit) to predict at the same exposures, "
+        "reported as supplied_orbit."))] = None,
+) -> dict:
+    """Is a moving source measured by Rubin (X05) or DECam (W84) a known trans-Neptunian
+    object? Compares the position (and, with two exposures, the motion) with every cataloged
+    TNO orbit, primary and MPC solutions, and checks the local ITF near the exposure. TNOs
+    only: asteroids, Centaurs and comets are not checked, so no match for them means nothing.
+    matches are ranked by score_arcsec; each has separation_arcsec and reliability. Report
+    snapshot_date, the separation and motion, and the reliability level. A match is a candidate
+    identification, and no match never shows a discovery."""
+    return sky.sky_match(ra_deg, dec_deg, utc, observatory, radius_arcsec, ra2_deg, dec2_deg, utc2,
+                         limit, itf_waypoints, orbit)
+
+
+@mcp.tool()
+def itf_path_search(
+    orbit: Orbit,
+    start: Annotated[str, Field(description="Window start, UTC date or time (a bare date means 00:00).")],
+    end: Annotated[str, Field(description="Window end, UTC date or time (a bare date means the end of that day). At most 60 years after start.")],
+    radius_arcsec: Annotated[float, Field(description=(
+        "Search radius inside the orbit's observed arc, arcsec (up to 7200). Make it at least the "
+        "position_error_arcsec_estimate predict_orbit gives inside the arc; 30 is typical."))] = 30,
+    growth_arcsec_per_day: Annotated[float, Field(description=(
+        "How fast the radius grows per day outside the observed arc, where the prediction gets worse; "
+        "0 keeps it fixed. Start with 1 for a TNO with a short arc and widen in steps (2, 5) only "
+        "while chance_control.expected_chance_leads for motion_consistent stays well below 1. Do not "
+        "size it from a condition-code or unconstrained position_error_arcsec_estimate, which can be "
+        "degrees when the real offset is minutes of arc."))] = 0.0,
+    max_radius_arcsec: Annotated[float, Field(description="Cap on the growing radius, arcsec (up to 36000).")] = 1800,
+    limit: Annotated[int, Field(description="Leads to return, at most 500; lead_count counts all.")] = 50,
+    include_inconsistent: Annotated[bool, Field(description="Also return tracklets whose motion disagrees with the prediction.")] = False,
+    control_paths: Annotated[int, Field(description=(
+        "0, or an even number from 2 to 24: search that many copies of the path shifted in ecliptic "
+        "longitude, where the object cannot be, to measure how many leads chance gives. Use 8 "
+        "whenever you will report leads; each path costs about one more search."))] = 0,
+) -> dict:
+    """Search the local MPC Isolated Tracklet File (unlinked observations) along an object's or
+    orbit's predicted path between two dates: precovery, recovery, or finding more nights for a
+    short arc. Each lead is a tracklet inside the search radius; status motion_consistent means
+    its measured rate matches the prediction, motion_unverified that it is too short to test.
+    With control_paths, chance_control.expected_chance_leads gives the leads expected by chance
+    and each lead gets chance_leads_as_close (near 0: chance rarely does as well; near or above
+    1: a coincidence explains it as easily). summary states the outcome in one sentence. status
+    not_installed means the ITF index is missing; outside_coverage means nothing was searched.
+    Report the ITF snapshot date, radius model, each lead's separation_arcsec against
+    search_radius_arcsec, and that leads are unconfirmed until an orbit fit includes them."""
+    return orbit_tools.itf_path_search(orbit, start, end, radius_arcsec, growth_arcsec_per_day,
+                                       max_radius_arcsec, limit, include_inconsistent, control_paths)
 
 
 if __name__ == "__main__":

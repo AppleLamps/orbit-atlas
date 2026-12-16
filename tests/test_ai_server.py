@@ -1,6 +1,7 @@
 """The MCP server exposes the catalog tools with usable schemas. Needs mcp>=1.12,<2."""
 
 import asyncio
+import inspect
 import json
 import unittest
 
@@ -9,6 +10,7 @@ try:
 except ImportError:  # mcp is missing, or is the incompatible 2.x series
     ai_server = None
 
+from orbit_atlas import orbit_tools, sky_match
 from orbit_atlas.atlas import fields
 
 
@@ -34,6 +36,34 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(set(tools["itf_path_search"].inputSchema["required"]), {"orbit", "start", "end"})
         self.assertEqual(tools["get_object"].inputSchema["required"], ["identifier"])
 
+    def test_agents_see_how_to_choose_and_call_each_tool(self):
+        # An agent connected over MCP sees only the instructions and the tool list.
+        text = ai_server.mcp.instructions
+        for name in ("describe_catalog", "get_object", "search_catalog", "predict_orbit", "sky_match",
+                     "itf_path_search", "snapshot_date", "TNOs only", "control_paths"):
+            self.assertIn(name, text)
+        for tool in asyncio.run(ai_server.mcp.list_tools()):
+            for arg, schema in tool.inputSchema.get("properties", {}).items():
+                with self.subTest(tool=tool.name, arg=arg):
+                    self.assertGreater(len(schema.get("description", "")), 15)
+
+    def test_wrappers_match_the_functions_they_call(self):
+        # The MCP tools wrap the package functions to describe each argument; they must not drift.
+        for wrapper, real in ((ai_server.predict_orbit, orbit_tools.predict_orbit),
+                              (ai_server.sky_match, sky_match.sky_match),
+                              (ai_server.itf_path_search, orbit_tools.itf_path_search)):
+            with self.subTest(tool=real.__name__):
+                mine, theirs = inspect.signature(wrapper).parameters, inspect.signature(real).parameters
+                self.assertEqual(list(mine), list(theirs))
+                self.assertEqual([p.default for p in mine.values()], [p.default for p in theirs.values()])
+        r = call("predict_orbit", {"orbit": "Sedna", "utc": "2026-12-17T05:00:00Z", "observatory": "X05"})
+        self.assertEqual(r, orbit_tools.predict_orbit("Sedna", "2026-12-17T05:00:00Z", "X05"))
+
+    def test_guide_resource(self):
+        resources = asyncio.run(ai_server.mcp.list_resources())
+        self.assertIn("orbit-atlas://guide", [str(r.uri) for r in resources])
+        self.assertIn("## Start here", ai_server.guide())
+
     def test_describe_catalog(self):
         info = call("describe_catalog", {})
         self.assertEqual(info["database"], "ready")
@@ -42,6 +72,9 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("min_", info["filters"])
         self.assertEqual(info["snapshot_date"], "2026-12-13")
         self.assertIn("reliability", info["orbit_tools"])
+        self.assertIn(info["itf"]["status"], ("installed", "not_installed", "unavailable"))
+        self.assertEqual(set(info["tools"]), {"get_object", "search_catalog", "predict_orbit", "sky_match",
+                                              "itf_path_search"})
 
     def test_get_object_explains_empty_and_ambiguous_results(self):
         none = call("get_object", {"identifier": "Xyzzyplonk"})
@@ -73,6 +106,7 @@ class McpServerTests(unittest.TestCase):
     def test_search_catalog_notes(self):
         ranked = call("search_catalog", {"filters": {"class": "TNO", "gt_q_au": 50}, "order": "-q_au", "limit": 10})
         self.assertEqual(ranked["snapshot_date"], "2026-12-13")
+        self.assertEqual(ranked["total_matching"], 45)  # a count needs one call
         self.assertTrue(any("placeholders" in n for n in ranked["notes"]))
         self.assertIn("unconstrained", [r["orbit_quality"] for r in ranked["rows"]])
         real = call("search_catalog", {"filters": {"class": "TNO", "gt_q_au": 50, "max_condition_code": "5"},

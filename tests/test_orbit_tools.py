@@ -166,6 +166,15 @@ class PathSearchTests(unittest.TestCase):
                 chance = {l["tracklet"]: l["chance_leads_as_close"] for l in r["leads"]}
                 self.assertEqual(chance, {"real": 0.0, "near4": 0.5})
                 self.assertEqual([l["tracklet"] for l in plain["leads"]], [l["tracklet"] for l in r["leads"]])
+                # The summary an agent reports: counts, the chance rate when measured, and alternatives.
+                self.assertIn("2 leads along the path (2 motion-consistent", plain["summary"])
+                self.assertIn("rerun with control_paths=8", plain["summary"])
+                self.assertIn("averaged 0.5 motion-consistent chance leads", r["summary"])
+                self.assertIn("unlikely explanation", r["summary"])  # "real" has chance 0
+                none = ot.itf_path_search("486958", "2020-05-03", "2020-05-03", radius_arcsec=5)
+                self.assertTrue(none["summary"].startswith("No leads along the path."))
+                outside = ot.itf_path_search("486958", "2021-01-01", "2021-02-01", radius_arcsec=5)
+                self.assertTrue(outside["summary"].startswith("Nothing was searched"))
                 # A radius of degrees pushes control paths beyond 60 degrees of longitude.
                 wide = ot.itf_path_search("486958", "2020-04-25", "2020-05-10", radius_arcsec=7200,
                                           max_radius_arcsec=36000, growth_arcsec_per_day=3600,
@@ -175,6 +184,19 @@ class PathSearchTests(unittest.TestCase):
         for bad in (1, 3, 26, -2, 2.5):
             with self.subTest(control_paths=bad), self.assertRaises(ValueError):
                 ot.itf_path_search("486958", "2020-04-25", "2020-05-10", control_paths=bad)
+
+    def test_summary_flags_leads_that_share_a_night(self):
+        def lead(name, day):
+            return {"tracklet": name, "utc": f"2023-08-{day}T08:00:00Z", "status": "motion_consistent",
+                    "chance_leads_as_close": 0.0}
+        control = {"paths": 8, "expected_chance_leads": {"motion_consistent": 0.0}, "zero_means_below": 0.375}
+        both = ot._path_summary([lead("a", 13), lead("b", 13)], False, 0, control)
+        self.assertIn("share a night (2023-08-13)", both)
+        self.assertIn("fewer than 0.375 per path", both)
+        apart = ot._path_summary([lead("a", 13), lead("b", 14)], False, 0, control)
+        self.assertNotIn("share a night", apart)
+        weak = ot._path_summary([{**lead("a", 13), "chance_leads_as_close": 0.9}], False, 0, control)
+        self.assertIn("explains even the closest", weak)
 
     def test_ecliptic_shift_keeps_latitude(self):
         for ra, dec in ((298.36, -19.14), (10.0, 60.0), (180.0, -5.0)):

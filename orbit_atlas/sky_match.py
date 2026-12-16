@@ -135,7 +135,8 @@ def sky_match(
     waypoints use CSV lines UTC,station,RA,Dec[,east_arcsec_h,north_arcsec_h].
     Optional orbit (any catalog designation, or JSON heliocentric elements as an object or
     as text) is also predicted at the exposures and reported as supplied_orbit.
-    A missing or unmatched prediction is not evidence of discovery.
+    TNOs only: asteroids, Centaurs and comets are not checked, so no match for them means nothing.
+A missing or unmatched prediction is not evidence of discovery.
     """
     from orbit_atlas.itf_query import search_itf
 
@@ -143,7 +144,7 @@ def sky_match(
     t = _time(utc)
     code = observatory.strip().upper()
     if code not in SITES:
-        raise ValueError(f"Unsupported observatory {observatory!r}. Sky Match is topocentric: choose Rubin (X05) or DECam (W84).")
+        raise ValueError(f"Unsupported observatory {observatory!r}. Sky Match is topocentric and supports only X05 (Vera C. Rubin Observatory) and W84 (DECam). For the geocenter, use predict_orbit with observatory 500.")
     radius, limit = float(radius_arcsec), int(limit)
     if not 0 < radius <= 648000 or not 1 <= limit <= 100:
         raise ValueError("Use a radius in (0, 648000] arcsec and a limit from 1 to 100.")

@@ -599,7 +599,9 @@ def predict_orbit(orbit: str | dict, utc: str, observatory: str = "500", solutio
         raise ValueError("solution must be auto, primary or mpc.")
     code = (observatory or "500").strip().upper()
     if code not in SITES and code != "500":
-        raise ValueError(f"Unsupported observatory {observatory!r}. Use X05, W84 or 500 (geocentric).")
+        raise ValueError(f"Unsupported observatory {observatory!r}. Use X05 (Vera C. Rubin Observatory), "
+                         "W84 (DECam on the Blanco telescope, Cerro Tololo) or 500 (the geocenter); "
+                         "no other sites are supported.")
     t = _when(utc)  # a bare date (2026-12-14) is read as 00:00 UTC; the result echoes the time used
     orb = parse_orbit(orbit, solution, _jd_utc(t))
     obs = observer(t, code)
@@ -871,6 +873,55 @@ def _control_offsets(samples, radius, paths):
     return offsets, skipped, nearest, clear
 
 
+def _count(n, word):
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _path_summary(leads, include_inconsistent, inconsistent, control):
+    """One sentence an agent can report: what was found, and whether chance explains it."""
+    n = {k: sum(l["status"] == k for l in leads) for k in LEAD_STATUSES}
+    if not leads:
+        text = ("No leads along the path. That does not show the object was not observed: the ITF holds "
+                "only tracklets not yet linked to any object, and survey coverage has gaps.")
+    else:
+        parts = [f"{n['motion_consistent']} motion-consistent", f"{n['motion_unverified']} motion-unverified"]
+        if include_inconsistent:
+            parts.append(f"{n['motion_inconsistent']} motion-inconsistent")
+        text = f"{_count(len(leads), 'lead')} along the path ({', '.join(parts)})."
+    if not include_inconsistent and inconsistent:
+        text += f" {_count(inconsistent, 'tracklet')} in the radius had the wrong motion and were left out."
+    if control is None:
+        if leads:
+            text += (" The chance rate was not measured; rerun with control_paths=8 before calling any lead "
+                     "more than a coincidence.")
+    elif not control["paths"]:
+        text += " No control path could be placed, so the chance rate is unknown."
+    else:
+        exp = control["expected_chance_leads"]["motion_consistent"]
+        if exp:
+            text += f" Shifted control paths averaged {exp:.2g} motion-consistent chance leads each."
+        else:
+            text += (f" Shifted control paths found no motion-consistent leads (fewer than "
+                     f"{control['zero_means_below']:g} per path expected by chance).")
+        best = [l for l in leads if l["status"] == "motion_consistent"]
+        if best:
+            chance = min(l["chance_leads_as_close"] for l in best)
+            text += (" Chance is an unlikely explanation for the closest motion-consistent lead."
+                     if chance < 0.1 else
+                     " Chance explains even the closest motion-consistent lead about as well."
+                     if chance >= 0.5 else
+                     " Chance cannot be ruled out for the closest motion-consistent lead.")
+    nights = {}
+    for l in leads:
+        if l["status"] == "motion_consistent":
+            nights.setdefault(l["utc"][:10], set()).add(l["tracklet"] or l["utc"])
+    crowded = sorted(d for d, t in nights.items() if len(t) > 1)
+    if crowded:
+        text += (f" Several motion-consistent leads share a night ({', '.join(crowded)}): they are "
+                 "alternatives, and at most one per night can be the object.")
+    return text + (" Leads are unconfirmed until an orbit fit includes them." if leads else "")
+
+
 def itf_path_search(orbit: str | dict, start: str, end: str, radius_arcsec: float = 30,
                     growth_arcsec_per_day: float = 0.0, max_radius_arcsec: float = 1800,
                     limit: int = 50, include_inconsistent: bool = False,
@@ -904,6 +955,8 @@ def itf_path_search(orbit: str | dict, start: str, end: str, radius_arcsec: floa
     path = itf.location()
     if not path.is_file():
         return {"status": "not_installed", "message": "ITF not searched: local index is not installed.",
+                "summary": ("Nothing was searched: the local ITF index is not installed. The user can build it "
+                            "with python -m orbit_atlas.itf_index (about 4 GB of disk)."),
                 "leads": []}
 
     # Geocentric samples. Steps shrink so each segment moves at most about 1 degree.
@@ -937,7 +990,9 @@ def itf_path_search(orbit: str | dict, start: str, end: str, radius_arcsec: floa
                     "lead_count": 0, "leads": [],
                     "message": (f"Nothing was searched: the window lies outside the ITF snapshot's observations "
                                 f"({cover[0]:%Y-%m-%d} to {cover[1]:%Y-%m-%d}). Zero leads here says nothing "
-                                "about the sky.")}
+                                "about the sky."),
+                    "summary": (f"Nothing was searched: the ITF snapshot covers {cover[0]:%Y-%m-%d} to "
+                                f"{cover[1]:%Y-%m-%d}, outside this window.")}
         with closing(_connect_itf(path)) as db:
             found = _scan_path(db, samples, predict, radius, include_inconsistent)
             control = None
@@ -968,7 +1023,8 @@ def itf_path_search(orbit: str | dict, start: str, end: str, radius_arcsec: floa
                         lead["chance_leads_as_close"] = sum(
                             st == lead["status"] and r <= q for st, r in chance) / len(offsets)
     except (sqlite3.Error, OSError, KeyError) as exc:
-        return {"status": "unavailable", "message": f"ITF not searched: {exc}", "leads": []}
+        return {"status": "unavailable", "message": f"ITF not searched: {exc}", "leads": [],
+                "summary": f"Nothing was searched: the ITF index could not be read ({exc})."}
     leads = found["leads"]
     order = {k: i for i, k in enumerate(LEAD_STATUSES)}
     leads.sort(key=lambda d: (order[d["status"]], d["separation_arcsec"] / d["search_radius_arcsec"]))
@@ -1002,6 +1058,7 @@ def itf_path_search(orbit: str | dict, start: str, end: str, radius_arcsec: floa
                        "matches the predicted rate; its position can still sit far from the prediction "
                        "(compare separation_arcsec with search_radius_arcsec). A lead is not an official "
                        "linkage; check it with a full orbit fit.")}
+    out["summary"] = _path_summary(leads, include_inconsistent, found["inconsistent"], control)
     if control is not None:
         control["message"] = (
             "Each control path is the predicted path rotated about the ecliptic pole by offset_deg and "
