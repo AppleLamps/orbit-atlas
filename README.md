@@ -6,10 +6,10 @@ Orbit Atlas packages the JPL Small-Body Database, the Minor Planet Center's orbi
 
 | | |
 |---|---|
-| **Objects** | 1,603,717 (1,599,147 minor planets, 4,093 comets, 460 moons, 8 planets, 5 dwarf planets, 3 interstellar objects, the Sun) |
-| **Lookup names** | 3,024,961 names, designations and aliases |
-| **Orbit solutions** | JPL SBDB primary orbits plus 1,599,111 independent MPC solutions |
-| **Snapshot** | Downloaded December 12, 2026 (US Eastern); source files fetched December 13 UTC |
+| **Objects** | 1,605,083 (1,600,511 minor planets, 4,095 comets, 460 moons, 8 planets, 5 dwarf planets, 3 interstellar objects, the Sun) |
+| **Lookup names** | 3,026,333 names, designations and aliases |
+| **Orbit solutions** | JPL SBDB primary orbits plus 1,600,469 independent MPC solutions |
+| **Snapshot** | Source files downloaded December 16, 2026 (21:32 to 21:36 UTC) |
 | **Runtime** | Python 3.10+, standard library only; the MCP server adds one package |
 
 ## Contents
@@ -116,7 +116,7 @@ predict_orbit("Sedna", "2027-01-01T00:00:00Z", observatory="X05")
 
 For aggregate questions, an agent can query `data/solar_system.sqlite` directly with read-only SQL. Give it [AI-GUIDE.md](AI-GUIDE.md) as context: it documents every table, the units, the identifier rules and tested example queries.
 
-For hosted assistants that accept file uploads, upload `data/Solar-System.parquet` (all 1,603,717 objects, 41 columns with aliases; download it with `python -m orbit_atlas.fetch --all`) or the smaller `data/TNO.parquet` and `data/TNO.jsonl` (8,483 trans-Neptunian objects, included in the repository). The SQLite database also holds the alternate MPC solutions, moon reference frames, provenance and duplicate tables.
+For hosted assistants that accept file uploads, upload `data/Solar-System.parquet` (all 1,605,083 objects, 41 columns with aliases; download it with `python -m orbit_atlas.fetch --all`) or the smaller `data/TNO.parquet` and `data/TNO.jsonl` (8,497 trans-Neptunian objects, included in the repository). The SQLite database also holds the alternate MPC solutions, moon reference frames, provenance and duplicate tables.
 
 ### Guidance for agents
 

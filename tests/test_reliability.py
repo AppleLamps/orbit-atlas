@@ -128,7 +128,7 @@ class SkyMatchFieldTests(unittest.TestCase):
         self.assertIs(alternates[0]["short_arc"], False)  # five oppositions is never a short arc
 
     def test_snapshot_date(self):
-        self.assertEqual(snapshot_date(), "2026-12-13")
+        self.assertEqual(snapshot_date(), "2026-12-16")
 
 
 if __name__ == "__main__":
