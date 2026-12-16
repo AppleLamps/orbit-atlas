@@ -77,7 +77,7 @@ claude mcp add orbit-atlas -- python C:\Users\you\orbit-atlas\orbit_atlas\ai_ser
 
 Any other MCP client that launches stdio servers works the same way: run `orbit_atlas/ai_server.py` with a Python that has the `mcp` package installed. From the repository root, `python -m orbit_atlas.ai_server` starts the same server.
 
-The server exposes six read-only tools:
+The server exposes seven read-only tools:
 
 | Tool | What it does |
 |---|---|
@@ -87,6 +87,7 @@ The server exposes six read-only tools:
 | `sky_match` | Matches one or two telescope detections (RA, Dec, UTC and the MPC observatory code, such as X05 for Rubin or T09 for Subaru) against every known TNO orbit, rates each match's reliability, and checks the local MPC unlinked-tracklet index when installed. |
 | `predict_orbit` | Predicts where any catalog object, or any orbit you supply as JSON elements, appears in the sky at a given time and site, and estimates the position error and rates how far to trust it (good, weak, unconstrained or unknown), including close approaches to Earth. Uses the MPC solution when its epoch is much closer to the requested time. |
 | `itf_path_search` | Searches the MPC Isolated Tracklet File along an orbit's path between two dates for unlinked observations that fit its motion, optionally with shifted control paths that measure how many leads chance alone produces. |
+| `fit_orbit` | Fits an object's or orbit's elements to MPC 80-column observations and unlinked tracklets (such as `itf_path_search` leads) by differential correction, and says whether they fit: residuals per observation, RMS, rejected outliers, and a fitted orbit with its covariance that the other tools accept. |
 
 The server exposes no raw SQL or file access. Its only network use is the one-time database download: if the database is missing when the server starts, it fetches it in the background, and tool calls report the download's progress until it finishes.
 
@@ -96,6 +97,7 @@ The server exposes no raw SQL or file access. Its only network use is the one-ti
 - "Is 2014 MU69 the same object as Arrokoth? Show both MPC and JPL orbits."
 - "I detected a moving source at RA 298.36475, Dec -19.14028 on 2026-06-01 03:00 UTC from Rubin. What known object could it be?"
 - "Where will 2025 NQ549 be on 2027-08-01 from Rubin, and are there unlinked MPC tracklets along its past path?"
+- "Does Subaru tracklet t830011 fit 2025 NQ549's orbit, and what orbit do they give together?"
 - "List short-arc TNOs that have not been observed since 2024."
 
 ### 2. Python package
@@ -106,6 +108,7 @@ Agents with code execution can import the same functions the MCP tools use. Run 
 from orbit_atlas.atlas import lookup, search
 from orbit_atlas.sky_match import sky_match
 from orbit_atlas.orbit_tools import predict_orbit, itf_path_search
+from orbit_atlas.orbit_fit import fit_orbit
 
 lookup("Ultima Thule")["records"][0]["designation"]              # '486958'
 search({"class": "TNO", "gt_q_au": 50}, order="-q_au", limit=5)
@@ -142,6 +145,7 @@ python -m orbit_atlas "2014 MU69"
 python -m orbit_atlas --filters '{"class":"TNO","gt_q_au":50}' --order=-q_au --limit 15
 python -m orbit_atlas.orbit_tools predict "2025 NQ549" --utc 2027-08-01T04:00:00Z --observatory X05
 python -m orbit_atlas.orbit_tools itf-path "2025 NQ549" --start 2019-01-01 --end 2026-12-13 --radius 30 --growth 1 --control-paths 8
+python -m orbit_atlas.orbit_fit "2025 NQ549" T09:t830011
 python -m orbit_atlas.duplicates --list --tier A
 python -m orbit_atlas.check
 python -m orbit_atlas.export TNO-sample.jsonl --class TNO
@@ -182,12 +186,13 @@ To search other nights from Sky Match, expand **Search other nights in the MPC U
 `predict_orbit` and `itf_path_search` accept any catalog object or an orbit you supply as JSON: heliocentric J2000 ecliptic `epoch_jd`, `a_au` (or `q_au`), `e` below 1, `i_deg`, `node_deg`, `peri_deg` and `ma_deg` (or `tp_jd`). An optional `"arc": ["first date", "last date"]` marks where the orbit is well constrained. Convert barycentric elements to heliocentric first.
 
 - **Compare your orbit in Sky Match.** Open **Compare with your own orbit** and enter a designation or JSON. The result adds that orbit's predicted position, separation and motion beside the catalog matches.
-- **Search unlinked tracklets along an orbit.** Give an orbit, a date range, a radius and how fast the radius grows per day outside the observed arc. Every tracklet on the path is tested against the predicted motion, and tracklets moving the wrong way are dropped. Confirm any lead with a full orbit fit.
-- **Know how far to trust a prediction.** Every prediction carries a `reliability` rating and an estimated position error. The estimate combines how well the orbit is known (from the catalog's uncertainties and the time since the object was last observed) with the model's own error, calibrated against JPL Horizons. `good` means an estimated error under 60 arcseconds. An orbit you supply yourself has no uncertainty on record, so it is rated `unknown` and gets no combined estimate, only the model's own error as a lower bound. An orbit seen on one night, or a time inside a close pass of Earth (within 0.01 AU), is rated `unconstrained` and comes with a warning.
+- **Search unlinked tracklets along an orbit.** Give an orbit, a date range, a radius and how fast the radius grows per day outside the observed arc. Every tracklet on the path is tested against the predicted motion, and tracklets moving the wrong way are dropped. Test any lead with `fit_orbit`.
+- **Know how far to trust a prediction.** Every prediction carries a `reliability` rating and an estimated position error. The estimate combines how well the orbit is known (from the catalog's uncertainties and the time since the object was last observed) with the model's own error, calibrated against JPL Horizons. `good` means an estimated error under 60 arcseconds. An orbit you supply yourself without a covariance has no uncertainty on record, so it is rated `unknown` and gets no combined estimate, only the model's own error as a lower bound. An orbit seen on one night, or a time inside a close pass of Earth (within 0.01 AU), is rated `unconstrained` and comes with a warning.
+- **Fit an orbit to observations.** `fit_orbit` takes an object or orbit and observations (MPC 80-column lines, ITF tracklet ids or path-search leads) and fits the six elements by differential correction, each observation predicted from its own station. A catalog object keeps what its catalog orbit knows through pseudo-observations across its observed arc, weighted by its uncertainty. Observations beyond 3 sigma for the whole set are rejected, and the result says in one sentence whether the observations fit. The fitted orbit carries its covariance, so `predict_orbit` and the path search rate its predictions from that covariance instead of `unknown`.
 
 For example, starting from its one-opposition catalog orbit with a growth of 1 arcsecond per day, the `itf-path` command above finds an unlinked Subaru (T09) tracklet of 2025 NQ549 from 2023-08-13 as its single motion-consistent lead.
 
-**How often does chance produce a lead?** With `--control-paths 8` (`control_paths=8`), the search is repeated along copies of the path shifted a degree or more in ecliptic longitude, where the object cannot be, using the same radius and motion cuts. Every lead those copies find is a coincidence, so `chance_control.expected_chance_leads` measures the false-lead rate for that part of the sky, and each real lead gets `chance_leads_as_close`, the number of equally close chance leads expected per path. For the 2025 NQ549 search above, the shifted paths average about 28 motion-inconsistent leads each and no motion-consistent ones, so a coincidence is an unlikely explanation for the Subaru lead. Against 250 searches along fake orbits, the estimate ran about 25% below the chance motion-consistent leads actually found. The control does not rule out a different real object on a similar path.
+**How often does chance produce a lead?** With `--control-paths 8` (`control_paths=8`), the search is repeated along copies of the path shifted a degree or more in ecliptic longitude, where the object cannot be, using the same radius and motion cuts. Every lead those copies find is a coincidence, so `chance_control.expected_chance_leads` measures the false-lead rate for that part of the sky, and each real lead gets `chance_leads_as_close`, the number of equally close chance leads expected per path. For the 2025 NQ549 search above, the shifted paths average about 28 motion-inconsistent leads each and no motion-consistent ones, so a coincidence is an unlikely explanation for the Subaru lead. With a growth of 2, a second Subaru tracklet from the same night, t830012, also falls inside the radius; `fit_orbit` fits t830011 to the catalog orbit at 0.03 arcseconds RMS and rejects t830012, about 700 arcseconds off the fitted orbit. Against 250 searches along fake orbits, the estimate ran about 25% below the chance motion-consistent leads actually found. The control does not rule out a different real object on a similar path.
 
 ### Possible duplicates
 
@@ -208,6 +213,7 @@ orbit-atlas/
 │   ├── ephemeris.py        Shared geometry and orbit integration: UTC, Earth, planets, sites, light time
 │   ├── sky_match.py        Detection matching against TNO orbits
 │   ├── orbit_tools.py      Predictions and path searches for any orbit
+│   ├── orbit_fit.py        Orbit fits to observations (differential correction)
 │   ├── itf_index.py        Builds the MPC unlinked-tracklet index
 │   ├── itf_query.py        Searches that index
 │   ├── fetch.py            Downloads the database from the GitHub Release
