@@ -26,6 +26,7 @@ from orbit_atlas import orbit_tools
 from orbit_atlas import sky_match as sky
 from orbit_atlas.atlas import (coverage, lookup, search, fields, snapshot_date, text_values, DATA,
                                _date_key, dates, numeric)
+from orbit_atlas.ephemeris import observatory_list
 from orbit_atlas.orbit_tools import orbit_quality
 from orbit_atlas.fetch import DB, missing_message, start_background_fetch
 
@@ -43,14 +44,16 @@ Pick the tool by the question:
 - Which objects, or how many, meet conditions (TNOs with q > 50 AU, comets with i > 90) -> \
 search_catalog; total_matching is the count.
 - Where is an object, or an orbit given as elements, in the sky at a time -> predict_orbit.
-- A moving source measured at RA/Dec by Rubin (X05) or DECam (W84): is it a known TNO? -> \
-sky_match. It checks TNOs only; a main-belt asteroid or comet never matches there.
+- A moving source measured at RA/Dec by a ground-based telescope (any MPC observatory code, such \
+as X05 for Rubin or T09 for Subaru): is it a known TNO? -> sky_match. It checks TNOs only; a \
+main-belt asteroid or comet never matches there.
 - Was an object, or a candidate orbit, observed on other nights in unlinked survey data \
 (precovery, recovery, linking a short arc) -> itf_path_search, with control_paths=8 to measure \
 how many leads chance alone gives.
 Questions the tools cannot answer: live or current orbits, sky searches over all object classes \
-at once, sites other than X05, W84 and the geocenter (500), and official identifications. Say so and \
-suggest JPL Horizons or the MPC.
+at once, positions seen from spacecraft or roving observers (only ground-based MPC observatory \
+codes and the geocenter, 500, are accepted), and official identifications. Say so and suggest JPL \
+Horizons or the MPC.
 
 How to use the answers:
 - Name objects by designation or id:N after a lookup; names can be shared (Io is a moon and an \
@@ -115,18 +118,24 @@ def describe_catalog() -> dict:
         "tools": {
             "get_object": "Facts about one named object: orbit, size, observation dates, aliases, the MPC's independent orbit, possible duplicate records.",
             "search_catalog": "Lists or counts objects meeting conditions on the fields below. total_matching is the exact count.",
-            "predict_orbit": "Sky position (RA/Dec J2000), distance and motion of one object or supplied orbit at a UTC time, from X05, W84 or the geocenter (500), with a reliability rating.",
-            "sky_match": "Which cataloged TNOs lie near a measured position from X05 or W84; TNOs only. Also checks the ITF near the exposure.",
+            "predict_orbit": "Sky position (RA/Dec J2000), distance and motion of one object or supplied orbit at a UTC time, from any ground-based MPC observatory code or the geocenter (500), with a reliability rating.",
+            "sky_match": "Which cataloged TNOs lie near a measured position from any ground-based MPC observatory; TNOs only. Also checks the ITF near the exposure.",
             "itf_path_search": "Unlinked ITF tracklets along an object's or orbit's predicted path between two dates; control_paths measures the chance-lead rate.",
         },
         "fields": fields,
-        "sky_match": "Offline primary and MPC TNO predictions for X05/W84 (two-body screen, then the Sun-and-planets model for candidates), and local ITF matching. Use J2000 degrees, UTC midpoints and a radius in arcseconds.",
-        "orbit_tools": "predict_orbit gives the position of any orbit (catalog designation or JSON heliocentric elements) at a UTC time from X05, W84 or the geocenter. For a designation it uses the JPL orbit, or the MPC solution when that epoch is at least a year closer to the time (solution='primary' or 'mpc' forces one); orbit.solution_note says when it switched. Its observability block gives the solar elongation and says when an object is too close to the Sun to observe. itf_path_search searches the local MPC Isolated Tracklet File along that orbit's path between two dates, with a radius that can grow outside the observed arc, and tests each tracklet's motion; with control_paths (8 is a good start) it also searches shifted copies of the path and reports chance_control.expected_chance_leads and each lead's chance_leads_as_close, the number of equally close chance leads per path (near or above 1 means a coincidence explains the lead as easily). sky_match accepts the same orbit input and reports it as supplied_orbit. Leads are not official linkages. Every prediction carries reliability: level (good, weak, unconstrained or unknown) and position_error_arcsec_estimate, which combines the orbit-fit uncertainty since the last observation with the model's own error. Positions integrate the orbit under the Sun and planets up to 100 years from the epoch (hundredths of an arcsec for most objects, arcseconds for comets and near-Earth objects years out) and fall back to two-body beyond that; the model field names the model used. good means an estimated error under 60 arcsec; unknown means there is no uncertainty for that orbit (a supplied orbit, or a catalog orbit without one), and position_error_arcsec_estimate is then null with model_error_arcsec_estimate as a lower bound. When a warning is present, pass it on, and never report an unconstrained position as a location. Sky Match rows carry the same reliability for the solution they were predicted from.",
+        "sky_match": "Offline primary and MPC TNO predictions, topocentric for the exposure's observatory (two-body screen, then the Sun-and-planets model for candidates), and local ITF matching. Use J2000 degrees, UTC midpoints and a radius in arcseconds.",
+        "orbit_tools": "predict_orbit gives the position of any orbit (catalog designation or JSON heliocentric elements) at a UTC time from any ground-based MPC observatory code or the geocenter (500). For a designation it uses the JPL orbit, or the MPC solution when that epoch is at least a year closer to the time (solution='primary' or 'mpc' forces one); orbit.solution_note says when it switched. Its observability block gives the solar elongation and says when an object is too close to the Sun to observe. itf_path_search searches the local MPC Isolated Tracklet File along that orbit's path between two dates, with a radius that can grow outside the observed arc, and tests each tracklet's motion; with control_paths (8 is a good start) it also searches shifted copies of the path and reports chance_control.expected_chance_leads and each lead's chance_leads_as_close, the number of equally close chance leads per path (near or above 1 means a coincidence explains the lead as easily). sky_match accepts the same orbit input and reports it as supplied_orbit. Leads are not official linkages. Every prediction carries reliability: level (good, weak, unconstrained or unknown) and position_error_arcsec_estimate, which combines the orbit-fit uncertainty since the last observation with the model's own error. Positions integrate the orbit under the Sun and planets up to 100 years from the epoch (hundredths of an arcsec for most objects, arcseconds for comets and near-Earth objects years out) and fall back to two-body beyond that; the model field names the model used. good means an estimated error under 60 arcsec; unknown means there is no uncertainty for that orbit (a supplied orbit, or a catalog orbit without one), and position_error_arcsec_estimate is then null with model_error_arcsec_estimate as a lower bound. When a warning is present, pass it on, and never report an unconstrained position as a location. Sky Match rows carry the same reliability for the solution they were predicted from.",
         "duplicates": "get_object and sky_match results may list possible_duplicates: other records that may be the same body because JPL and MPC have not linked them yet. Evidence 'position' means a short-arc object lies within 60 arcsec (heliocentric) of the other orbit at its observation midpoint; tier A is under 10 arcsec. 'mpc_extended_link' and 'curated' come from MPC. These are candidates, not official identifications. snapshot.possible_duplicate_pairs counts pairs; possible_duplicates_by_evidence counts evidence rows, and a pair can carry two kinds of evidence, so those can sum to more than the pair count. orbit_flags lists MPC solutions that Sky Match ignores.",
         "units": "au, degrees, days, km. JD TDB for epochs. Moon elements are planet-centered. See additional_orbits for frame.",
         "times": "Give times in UTC, ending in Z (2026-06-01T03:00:00Z). A time without a zone is read as UTC; convert any other offset first.",
-        "observatories": {"X05": "Vera C. Rubin Observatory (LSST), Cerro Pachon", "W84": "DECam on the Blanco 4 m, Cerro Tololo",
-                          "500": "the geocenter (predict_orbit only)"},
+        "observatories": {
+            "accepted": "Any MPC observatory code with a fixed place on Earth, in any case: predict_orbit, sky_match and itf_path_search predict topocentrically from it. 500 is the geocenter (predict_orbit only; sky_match needs the telescope's own code).",
+            "not_accepted": "Codes not in the MPC list, and spacecraft and roving observers (C51 WISE, 250 Hubble, 274 JWST, 247 roving observer): both raise an error naming the code. itf_path_search still searches their tracklets, from the geocenter with a wider radius, and marks those leads topocentric: false.",
+            "examples": {"X05": "Vera C. Rubin Observatory (LSST), Cerro Pachon", "W84": "DECam on the Blanco 4 m, Cerro Tololo",
+                         "T09": "Subaru Telescope, Maunakea", "F51": "Pan-STARRS 1, Haleakala",
+                         "G96": "Mt. Lemmon Survey", "691": "Spacewatch, Kitt Peak"},
+            "list": observatory_list(),
+        },
         "filters": 'Use exact keys or min_, max_, lt_, gt_ prefixes. Example {"class":"TNO","gt_q_au":50}. Dates YYYY-MM-DD (or YYYY, YYYY-MM). Multiple filters are AND. latest_obs includes MPC. last_obs, arc_days and n_obs use the primary solution only. Null means unknown. The inactive/short-arc lists do not establish novelty.',
         "kinds": [
             "planet",
@@ -248,7 +257,9 @@ def predict_orbit(
     orbit: Orbit,
     utc: Utc,
     observatory: Annotated[str, Field(description=(
-        "X05 (Rubin Observatory), W84 (DECam, Cerro Tololo) or 500 (the geocenter). No other sites."))] = "500",
+        "MPC observatory code of the site: any code with a fixed place on Earth (X05 Rubin, W84 DECam, "
+        "T09 Subaru, F51 Pan-STARRS 1, ...), or 500 for the geocenter. Unknown codes and spacecraft "
+        "or roving observers (C51, 250, 247, ...) raise an error."))] = "500",
     solution: Annotated[str, Field(description=(
         "For a catalog object: auto (the JPL orbit, or the MPC solution when its epoch is at least a "
         "year closer to utc), primary (JPL) or mpc."))] = "auto",
@@ -268,7 +279,10 @@ def sky_match(
     ra_deg: Annotated[float, Field(description="Measured right ascension, astrometric J2000, decimal degrees.")],
     dec_deg: Annotated[float, Field(description="Measured declination, astrometric J2000, decimal degrees.")],
     utc: Annotated[str, Field(description="UTC midpoint of the exposure, ISO 8601 ending in Z (2026-06-01T03:00:00Z).")],
-    observatory: Annotated[str, Field(description="X05 (Rubin Observatory) or W84 (DECam). The geocenter is not accepted.")],
+    observatory: Annotated[str, Field(description=(
+        "MPC code of the ground-based telescope that took the exposure (X05 Rubin, W84 DECam, T09 "
+        "Subaru, F51 Pan-STARRS 1, ...). The geocenter (500), spacecraft and unknown codes are not "
+        "accepted."))],
     radius_arcsec: Annotated[float, Field(description=(
         "Search radius at the first exposure, arcsec. 60 suits most TNOs; a match's "
         "position_error_arcsec_estimate can be larger for poorly known orbits."))],
@@ -283,9 +297,10 @@ def sky_match(
         "Optional object or orbit (as for predict_orbit) to predict at the same exposures, "
         "reported as supplied_orbit."))] = None,
 ) -> dict:
-    """Is a moving source measured by Rubin (X05) or DECam (W84) a known trans-Neptunian
-    object? Compares the position (and, with two exposures, the motion) with every cataloged
-    TNO orbit, primary and MPC solutions, and checks the local ITF near the exposure. TNOs
+    """Is a moving source measured by a ground-based telescope (any MPC observatory code) a
+    known trans-Neptunian object? Compares the position (and, with two exposures, the motion),
+    seen from that observatory, with every cataloged TNO orbit, primary and MPC solutions, and
+    checks the local ITF near the exposure. TNOs
     only: asteroids, Centaurs and comets are not checked, so no match for them means nothing.
     matches are ranked by score_arcsec; each has separation_arcsec and reliability. Report
     snapshot_date, the separation and motion, and the reliability level. A match is a candidate
@@ -318,8 +333,11 @@ def itf_path_search(
 ) -> dict:
     """Search the local MPC Isolated Tracklet File (unlinked observations) along an object's or
     orbit's predicted path between two dates: precovery, recovery, or finding more nights for a
-    short arc. Each lead is a tracklet inside the search radius; status motion_consistent means
-    its measured rate matches the prediction, motion_unverified that it is too short to test.
+    short arc. Each tracklet is predicted topocentrically from its own station (leads from
+    spacecraft or roving observers are predicted from the geocenter with a wider radius and say
+    topocentric: false). Each lead is a tracklet inside the search radius; status
+    motion_consistent means its measured rate matches the prediction, motion_unverified that it
+    is too short to test.
     With control_paths, chance_control.expected_chance_leads gives the leads expected by chance
     and each lead gets chance_leads_as_close (near 0: chance rarely does as well; near or above
     1: a coincidence explains it as easily). summary states the outcome in one sentence. status

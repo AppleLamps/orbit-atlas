@@ -208,7 +208,7 @@ footer{border-top:1px solid #c9d0c5;margin-top:36px;padding-top:20px;font-size:1
 <label>RA (°)<input name="ra_deg" type="number" step="any" min="0" max="360" placeholder="0 to &lt;360" required></label>
 <label>Dec (°)<input name="dec_deg" type="number" step="any" min="-90" max="90" placeholder="−90 to +90" required></label>
 <label class="midpoint">Exposure midpoint (UTC)<input name="utc" placeholder="YYYY-MM-DDThh:mm:ssZ" required></label>
-<label>Observatory<select name="observatory"><option value="X05">X05 · Rubin</option><option value="W84">W84 · DECam</option></select></label>
+<label>Observatory (MPC code)<input name="observatory" value="X05" required maxlength="3" pattern="[A-Za-z0-9]{3}" list="observatoryCodes" autocomplete="off" spellcheck="false"><datalist id="observatoryCodes"><option value="X05">Rubin</option><option value="W84">DECam</option><option value="T09">Subaru</option><option value="F51">Pan-STARRS 1</option><option value="G96">Mt. Lemmon</option><option value="691">Spacewatch</option></datalist></label>
 <label>Radius (arcsec)<input name="radius_arcsec" type="number" step="any" min="0" max="648000" value="60" required></label>
 </div>
 <details class="itf-waypoints">

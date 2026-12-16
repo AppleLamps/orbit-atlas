@@ -24,10 +24,11 @@ EARTH_BIN = Path(__file__).resolve().parent.parent / "data" / "earth.bin"
 EARTH_BIN_START_JD = 2441305.5
 EARTH_FIRST_JD, EARTH_LAST_JD = 2441317.5, 2488069.5  # 1972-01-01 to 2100-01-01
 
-# MPC east longitude (degrees), rho cos(phi'), rho sin(phi') in Earth radii.
-SITES = {"X05": (289.25058, 0.864981, -0.500958),
-         "W84": (289.19358, 0.865572, -0.499793)}
+# The MPC's list of observatory codes (pipeline/build_observatories.py): east longitude
+# (degrees), rho cos(phi') and rho sin(phi') in Earth radii, and the name.
+OBSERVATORIES_FILE = Path(__file__).resolve().parent.parent / "data" / "observatories.tsv"
 GEOCENTER = "500"
+_OBSERVATORIES = None
 EARTH_RADIUS_AU = 6378.137 / 149597870.7
 LIGHT_DAYS_AU = 499.004783836 / 86400
 OBLIQUITY = radians(84381.448 / 3600)
@@ -99,15 +100,71 @@ def tt_jd(t):
     return utc + (10 + bisect_right(LEAPS, t.year * 100 + t.month) + 32.184) / 86400
 
 
+def observatories():
+    """{code: (east longitude deg, rho cos phi', rho sin phi', name)} for every MPC code in
+    data/observatories.tsv, read once. The coordinates are None for observers with no fixed
+    place on Earth (spacecraft, roving observers)."""
+    global _OBSERVATORIES
+    if _OBSERVATORIES is None:
+        table = {}
+        with OBSERVATORIES_FILE.open(encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("#") or line.startswith("code\t"):
+                    continue
+                code, lon, rc, rs, name = line.rstrip("\r\n").split("\t")
+                table[code] = ((float(lon), float(rc), float(rs)) if lon else (None, None, None)) + (name,)
+        _OBSERVATORIES = table
+    return _OBSERVATORIES
+
+
+def observatory_list():
+    """Where the observatory list came from: source URL, retrieval date and counts."""
+    info = {}
+    with OBSERVATORIES_FILE.open(encoding="utf-8") as f:
+        for line in f:
+            if not line.startswith("#"):
+                break
+            for key in ("Source", "Retrieved"):
+                if line.startswith(f"# {key}: "):
+                    info[key.lower()] = line[len(key) + 4:].split(" (")[0].strip()
+    table = observatories()
+    return {**info, "codes": len(table), "ground_based": sum(1 for v in table.values() if v[1])}
+
+
+def observatory(code):
+    """(east longitude deg, rho cos phi', rho sin phi', name) of an MPC observatory code with a
+    fixed place on Earth; the geocenter 500 is (0, 0, 0). Codes ignore case and surrounding
+    spaces. Raises ValueError naming the code when it is not in the MPC list or has no fixed
+    place on Earth: positions are never silently taken from the geocenter instead."""
+    key = str(code).strip().upper()
+    found = observatories().get(key)
+    if found is None:
+        raise ValueError(f"Unknown observatory code {code!r}: it is not in the Minor Planet Center's list "
+                         "(data/observatories.tsv). Use a three-character MPC code such as X05 (Rubin), "
+                         "T09 (Subaru) or F51 (Pan-STARRS 1), or 500 for the geocenter.")
+    if found[0] is None:
+        raise ValueError(f"Observatory {key} ({found[3]}) has no fixed place on Earth, so positions cannot be "
+                         "predicted from it here: spacecraft and roving observers report their own position "
+                         "with each observation. Use a ground-based code, or 500 for the geocenter.")
+    return found
+
+
+def is_geocentric(code):
+    """Whether an MPC code with coordinates sits at the Earth's center (500, and 244 for
+    geocentric occultations)."""
+    _, rc, rs, _ = observatory(code)
+    return rc == 0 and rs == 0
+
+
 def observer(t, code=GEOCENTER):
-    """(TT Julian date, heliocentric equatorial position in au) of an MPC site in SITES.
-    Any other code gives the geocenter; callers check the code they accept."""
+    """(TT Julian date, heliocentric equatorial position in au) of an MPC observatory code at a
+    UTC datetime. Raises ValueError for a code that is unknown or has no fixed place on Earth."""
+    lon, r, z, _ = observatory(code)
     utc = 2440587.5 + t.timestamp() / 86400
     jd = tt_jd(t)
     center = earth(jd)
-    if code not in SITES:
+    if r == 0 and z == 0:
         return jd, center
-    lon, r, z = SITES[code]
     # Earth rotation angle with UT1 approximated by UTC, first-order pole precession.
     angle = radians(lon) + tau * (0.779057273264 + 1.0027378119113545 * (utc - 2451545))
     tilt = radians(0.5566) * (jd - 2451545) / 36525

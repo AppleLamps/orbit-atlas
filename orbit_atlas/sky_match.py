@@ -7,7 +7,8 @@ from math import dist, hypot, isfinite
 
 from orbit_atlas.atlas import _has_table, connect, duplicates_for, flag_note
 from orbit_atlas import ephemeris
-from orbit_atlas.ephemeris import SITES, observer as _observer, offset as _offset, parse_utc as _time
+from orbit_atlas.ephemeris import (is_geocentric, observatory as _observatory, observer as _observer,
+                                   offset as _offset, parse_utc as _time)
 
 # The screen admits solutions within the radius plus SCREEN_FACTOR times the two-body model's
 # typical error (which individual orbits exceed by up to about 5) plus SCREEN_PAD_ARCSEC.
@@ -126,9 +127,10 @@ def sky_match(
     limit: int = 30, itf_waypoints: str | None = None, orbit: str | dict | None = None,
 ) -> dict:
     """Check primary and MPC TNO orbits and the local ITF. Specify decimal-degree
-    positions, UTC midpoints, X05 or W84 and a first-position radius in arcseconds.
-    Observatory codes ignore case. Sky Match is topocentric, so it rejects 500 (the
-    geocenter), which predict_orbit accepts. Each match carries reliability with
+    positions, UTC midpoints, any ground-based MPC observatory code (X05, W84, T09, F51, ...)
+    and a first-position radius in arcseconds. Observatory codes ignore case. Sky Match is
+    topocentric, so it rejects 500 (the geocenter), which predict_orbit accepts, and codes
+    with no fixed place on Earth (spacecraft, roving observers). Each match carries reliability with
     position_error_arcsec_estimate: use a radius at least that large, and read a
     separation smaller than that estimate as agreement, never as precision.
     Supply a second exposure at the same station to compare motion. Optional ITF
@@ -143,8 +145,11 @@ A missing or unmatched prediction is not evidence of discovery.
     first = _position(ra_deg, dec_deg)
     t = _time(utc)
     code = observatory.strip().upper()
-    if code not in SITES:
-        raise ValueError(f"Unsupported observatory {observatory!r}. Sky Match is topocentric and supports only X05 (Vera C. Rubin Observatory) and W84 (DECam). For the geocenter, use predict_orbit with observatory 500.")
+    if is_geocentric(code):  # raises ValueError for an unknown code or a spacecraft
+        raise ValueError(f"Unsupported observatory {observatory!r}: Sky Match is topocentric and needs "
+                         "the ground-based MPC code of the telescope that took the exposure, such as X05 "
+                         "(Rubin), W84 (DECam), T09 (Subaru) or F51 (Pan-STARRS 1). For the geocenter, "
+                         "use predict_orbit with observatory 500.")
     radius, limit = float(radius_arcsec), int(limit)
     if not 0 < radius <= 648000 or not 1 <= limit <= 100:
         raise ValueError("Use a radius in (0, 648000] arcsec and a limit from 1 to 100.")
@@ -227,7 +232,8 @@ A missing or unmatched prediction is not evidence of discovery.
     if orbit:
         supplied = compare_orbit(orbit, first, t, code, radius, second, t2)
     return {
-        "snapshot_utc": snapshot, "snapshot_date": snapshot, "observatory": code, "class": "TNO",
+        "snapshot_utc": snapshot, "snapshot_date": snapshot, "observatory": code,
+        "observatory_name": _observatory(code)[3], "class": "TNO",
         "observability": observability(first[0], first[1], site(t, code)),
         "model": ("Topocentric J2000 with light time. Solutions are screened with the two-body model "
                   "and predicted by integrating each orbit under the Sun and the planets"

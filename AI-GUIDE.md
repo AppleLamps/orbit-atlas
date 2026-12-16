@@ -14,11 +14,11 @@ Orbit Atlas is an offline snapshot of about 1.6 million solar-system bodies from
 | What is X? Its orbit, size, observation dates, other names | `get_object` | `identifier` | `matches`, `note`, `records[]` |
 | Which objects, or how many, meet conditions? | `search_catalog` | `filters`, `order`, `limit` | `total_matching`, `notes`, `rows[].orbit_quality` |
 | Where is X, or an orbit I have, in the sky at a time? | `predict_orbit` | `orbit`, `utc`, `observatory` | `ra_deg`, `dec_deg`, `reliability`, `warning` |
-| I measured a moving source from Rubin or DECam; is it a known TNO? | `sky_match` | `ra_deg`, `dec_deg`, `utc`, `observatory`, `radius_arcsec` (+ second exposure) | `catalog_status`, `matches[]`, `note`, `itf` |
+| I measured a moving source from a ground-based telescope; is it a known TNO? | `sky_match` | `ra_deg`, `dec_deg`, `utc`, `observatory`, `radius_arcsec` (+ second exposure) | `catalog_status`, `matches[]`, `note`, `itf` |
 | Was X, or a candidate orbit, observed on other nights in unlinked data? | `itf_path_search` | `orbit`, `start`, `end`, `radius_arcsec`, `growth_arcsec_per_day`, `control_paths: 8` | `summary`, `leads[]`, `chance_control` |
 | Field names, units, counts, ITF status | `describe_catalog` | none | `snapshot_date`, `itf`, `fields`, `filters` |
 
-What the tools cannot do: give live or current orbits; search the sky for all object classes at once (Sky Match covers TNOs only, so a main-belt asteroid or comet never matches there); predict for sites other than X05 (Vera C. Rubin Observatory), W84 (DECam on the Blanco telescope) and 500 (the geocenter); or make official identifications. Say so, and point to JPL Horizons, MPChecker, SkyBoT or the MPC.
+What the tools cannot do: give live or current orbits; search the sky for all object classes at once (Sky Match covers TNOs only, so a main-belt asteroid or comet never matches there); predict positions as seen from a spacecraft or roving observer (only ground-based MPC observatory codes and 500, the geocenter, are accepted); or make official identifications. Say so, and point to JPL Horizons, MPChecker, SkyBoT or the MPC.
 
 ## Workflows
 
@@ -99,7 +99,15 @@ The same caution applies to rankings. Sorting by `q_au`, `a_au` or other element
 
 `search_catalog` returns `rows`, `returned`, `has_more` (page with `offset` while it is true), `snapshot_date` and any `notes`. A limit above 100 is capped, with a note. Bounds that cannot both hold (`gt_q_au` 50 with `lt_q_au` 40) return no rows and a note. `condition_code` is stored as text, but `max_condition_code` accepts 5 or "5".
 
-Times are UTC. `predict_orbit` and `itf_path_search` accept a full time ending in Z or a bare date (read as 00:00 UTC, or the end of the day for a path search's `end`). Sky Match needs the full exposure midpoint. Observatory codes ignore case. Sky Match is topocentric and accepts X05 and W84 only; `predict_orbit` also accepts 500, the geocenter, which differs from a real site by under 0.3 arcseconds for a TNO and by far more for a nearby object.
+Times are UTC. `predict_orbit` and `itf_path_search` accept a full time ending in Z or a bare date (read as 00:00 UTC, or the end of the day for a path search's `end`). Sky Match needs the full exposure midpoint.
+
+## Observatories
+
+Every tool takes the MPC observatory code of the site, in any case: X05 (Vera C. Rubin Observatory), W84 (DECam on the Blanco telescope), T09 (Subaru), F51 (Pan-STARRS 1), G96 (Mt. Lemmon Survey), 691 (Spacewatch) or any other of the 2,711 codes with a fixed place on Earth. The coordinates come from the MPC's list (`data/observatories.tsv`, retrieved 2026-12-16 from minorplanetcenter.net/iau/lists/ObsCodes.html; `python pipeline/build_observatories.py` refreshes it), and `describe_catalog.observatories` gives the source and date. `predict_orbit` also accepts 500, the geocenter, which differs from a real site by under 0.3 arcseconds for a TNO and by far more for a nearby object: 28 to 147 arcseconds for near-Earth asteroids 0.05 to 0.17 AU away. Sky Match is topocentric and needs the telescope's own code, so it refuses 500. A code that is not in the MPC list raises an error naming it, and so does a spacecraft or roving observer (C51 WISE, 250 Hubble, 274 JWST, 247): they report their own position with each observation, which these tools do not read. Nothing falls back to the geocenter silently.
+
+Checked against JPL Horizons on 2026-12-16 for the same orbits, the topocentric positions from T09, F51 and 691 for near-Earth asteroids 0.05 to 0.17 AU away agreed to 0.03 to 0.16 arcseconds, the same as from the geocenter, so the site adds no measurable error.
+
+`itf_path_search` predicts each tracklet from its own station, so a lead's `search_radius_arcsec` is the radius model alone. Tracklets from spacecraft and roving observers (0.4% of the ITF, almost all WISE) are still searched, from the geocenter with the radius widened by the parallax of one Earth radius; those leads have `topocentric: false` and the result's `notes` say so. That allowance is too small for a spacecraft far from Earth (JWST, Gaia, SOHO), so check such leads against the observer position the MPC reports with the observation.
 
 ## Possible duplicates
 
@@ -123,7 +131,7 @@ Call `sky_match` via MCP or import it with `from orbit_atlas.sky_match import sk
 }
 ```
 
-Use astrometric J2000 degrees, UTC midpoints in 1972 through 2099 and X05 (Rubin) or W84 (DECam). Omit all three second fields for one exposure. The radius applies at the first midpoint. `total` counts candidates before `limit` (default 30, maximum 100). Report `snapshot_utc`, the primary solution and its epoch, separation, motion and arc flags. `short_arc` is true through 30 days and null for unknown arcs.
+Use astrometric J2000 degrees, UTC midpoints in 1972 through 2099 and the ground-based MPC code of the telescope (X05 for Rubin, W84 for DECam, T09 for Subaru, and so on). Omit all three second fields for one exposure. The radius applies at the first midpoint. `total` counts candidates before `limit` (default 30, maximum 100). Report `snapshot_utc`, the primary solution and its epoch, separation, motion and arc flags. `short_arc` is true through 30 days and null for unknown arcs.
 
 The offline search covers TNOs only. With two exposures at one site, `score_arcsec` combines first separation and displacement mismatch in quadrature. Lower scores rank first. Motion is east and north in arcseconds per hour over the exposure interval or a centered hour for one position. Treat results as candidates. Positions come from the integrated model (two-body screening, then the Sun and planets for the candidates near the field), and a small score gives no formal confidence level.
 
