@@ -157,9 +157,9 @@ Sky Match identifies which known TNO a telescope detection could be. Enter astro
 
 Each TNO is propagated from both its JPL orbit and its MPC orbit, so an object can match on either solution. With two exposures, objects inside the radius at both times rank first, then by a score combining position and motion mismatch. Motion is reported in arcseconds per hour, positive east and north.
 
-The model is two-body with light-time iteration and the observatory's position on the rotating Earth. It omits planetary perturbations, so predictions drift as the time from the orbit epoch grows. A TNO is typically under 1 arcsecond off half a year from its epoch, about 15 arcseconds off at 2.5 years and about a minute of arc beyond 5 years. A main-belt asteroid is tens of arcseconds off at half a year and about 10 arcminutes off at 2.5 years, so Orbit Atlas suits the outer solar system best. Every result reports an estimated position error, and orbits with arcs of 30 days or less are flagged. Confirm important matches with JPL Horizons for the same site and time. Supported years are 1972 through 2099.
+The model integrates each orbit under the Sun and the eight planets (Earth and the Moon as one body), with the Sun's first-order relativistic term, using an adaptive Dormand-Prince 5(4) integrator in the solar-system barycentric frame, then applies light time and the observatory's position on the rotating Earth. Against JPL Horizons for 110 objects of every class at 0.5 to 25 years from the epoch, the median difference was 0.005 to 0.04 arcseconds in every class; 90% were within 0.15 arcseconds, except near-Earth objects and comets 7 to 25 years out (about 1 and 3 arcseconds). Sedna, Eris and Hektor stay within 0.02 arcseconds at 65 years. The model omits comet outgassing, asteroid masses and the Moon as a separate body, so comets and objects deep in an Earth encounter drift further. More than 100 years from the orbit epoch, predictions fall back to the two-body model (Sun and object only), which drifts by arcminutes within a few years. Every result reports an estimated position error, and orbits with arcs of 30 days or less are flagged. Confirm important matches with JPL Horizons for the same site and time. Supported years are 1972 through 2099.
 
-Earth's position comes from `data/earth.bin`, heliocentric vectors every three days generated with [ERFA epv00](https://github.com/liberfa/erfa/blob/master/src/epv00.c) (`pipeline/build_earth.py` regenerates it). Site positions use [MPC observatory constants](https://ssp.imcce.fr/webservices/data/displayIAUObsCodes.php).
+Earth's position comes from `data/earth.bin`, heliocentric vectors every three days generated with [ERFA epv00](https://github.com/liberfa/erfa/blob/master/src/epv00.c) (`pipeline/build_earth.py` regenerates it). Jupiter, Saturn, Uranus and Neptune come from `data/planets.bin`, JPL DE441 barycenter vectors every 20 days from 1900 to 2100 fetched from Horizons (`pipeline/build_planets.py` regenerates it); Mercury, Venus and Mars, and every planet outside that span, use Standish's approximate elements. Site positions use [MPC observatory constants](https://ssp.imcce.fr/webservices/data/displayIAUObsCodes.php).
 
 ### MPC unlinked tracklets
 
@@ -183,7 +183,7 @@ To search other nights from Sky Match, expand **Search other nights in the MPC U
 
 - **Compare your orbit in Sky Match.** Open **Compare with your own orbit** and enter a designation or JSON. The result adds that orbit's predicted position, separation and motion beside the catalog matches.
 - **Search unlinked tracklets along an orbit.** Give an orbit, a date range, a radius and how fast the radius grows per day outside the observed arc. Every tracklet on the path is tested against the predicted motion, and tracklets moving the wrong way are dropped. Confirm any lead with a full orbit fit.
-- **Know how far to trust a prediction.** Every prediction carries a `reliability` rating and an estimated position error. The estimate combines how well the orbit is known (from the catalog's uncertainties and the time since the object was last observed) with the two-body model's own error, calibrated against JPL Horizons for 132 objects. `good` means an estimated error under 60 arcseconds. An orbit you supply yourself has no uncertainty on record, so it is rated `unknown` and gets no combined estimate, only the model's own error as a lower bound. An orbit seen on one night, a close pass of Earth, or a main-belt asteroid several years from its orbit epoch is rated `unconstrained` and comes with a warning.
+- **Know how far to trust a prediction.** Every prediction carries a `reliability` rating and an estimated position error. The estimate combines how well the orbit is known (from the catalog's uncertainties and the time since the object was last observed) with the model's own error, calibrated against JPL Horizons. `good` means an estimated error under 60 arcseconds. An orbit you supply yourself has no uncertainty on record, so it is rated `unknown` and gets no combined estimate, only the model's own error as a lower bound. An orbit seen on one night, or a time inside a close pass of Earth (within 0.01 AU), is rated `unconstrained` and comes with a warning.
 
 For example, starting from its one-opposition catalog orbit with a growth of 1 arcsecond per day, the `itf-path` command above finds an unlinked Subaru (T09) tracklet of 2025 NQ549 from 2023-08-13 as its single motion-consistent lead.
 
@@ -203,7 +203,7 @@ orbit-atlas/
 ├── orbit_atlas/            Python package (standard library only)
 │   ├── ai_server.py        MCP server for AI agents
 │   ├── atlas.py            Lookup, search, web server and CLI
-│   ├── ephemeris.py        Shared geometry: UTC, Earth and site positions, Kepler and light time
+│   ├── ephemeris.py        Shared geometry and orbit integration: UTC, Earth, planets, sites, light time
 │   ├── sky_match.py        Detection matching against TNO orbits
 │   ├── orbit_tools.py      Predictions and path searches for any orbit
 │   ├── itf_index.py        Builds the MPC unlinked-tracklet index
@@ -219,7 +219,8 @@ orbit-atlas/
 │   ├── Solar-System.parquet Full catalog export (optional download)
 │   ├── TNO.parquet, TNO.jsonl  TNO exports
 │   ├── counts.json         Snapshot counts
-│   └── earth.bin           Earth positions for sky predictions
+│   ├── earth.bin           Earth positions for sky predictions
+│   └── planets.bin         Outer-planet positions (DE441) for the integrator
 ├── pipeline/               Scripts that rebuild the catalog from JPL and MPC
 ├── tests/                  Unit tests
 ├── docs/RELEASE.md         Snapshot accounting and checks

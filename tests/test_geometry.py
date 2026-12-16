@@ -127,8 +127,8 @@ class OrbitAgreementTests(unittest.TestCase):
         sun = (0.0, 0.0, 0.0)
         for jd in (2444000.5, 2460862.0, 2470000.5):
             with self.subTest(jd=jd):
-                ra, dec, _, r = ot.position(orb, (jd, sun))
-                emitted = jd - r * eph.LIGHT_DAYS_AU  # ephemeris.position corrects for light time
+                ra, dec, _, r = eph.kepler_position(orb, (jd, sun))
+                emitted = jd - r * eph.LIGHT_DAYS_AU  # kepler_position corrects for light time
                 x, y, z = duplicates._positions(A, np.array([0]), np.array([emitted]))[0]
                 eq = (x, y * math.cos(eph.OBLIQUITY) - z * math.sin(eph.OBLIQUITY),
                       y * math.sin(eph.OBLIQUITY) + z * math.cos(eph.OBLIQUITY))

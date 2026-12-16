@@ -68,8 +68,11 @@ class HonestEstimateTests(unittest.TestCase):
                     self.assertGreater(total, 60)
 
     def test_good_always_means_under_60_arcsec_combined(self):
-        # 2023 UJ92: orbit 27 and model 59 arcsec are each under 60, together 65.
-        rel = predict_orbit("id:54529148", "2027-03-01", "500")["reliability"]
+        # 2023 UJ92: orbit 27 arcsec. Its two-body model error was 59, each under 60 and together
+        # 65; the perturbed model's is far smaller, so the old model error is put back here.
+        from unittest.mock import patch
+        with patch("orbit_atlas.orbit_tools.model_error_estimate", return_value=59.0):
+            rel = predict_orbit("id:54529148", "2027-03-01", "500")["reliability"]
         self.assertGreater(rel["position_error_arcsec_estimate"], 60)
         self.assertEqual(rel["level"], "weak")
         self.assertIn("together about", rel["warning"])

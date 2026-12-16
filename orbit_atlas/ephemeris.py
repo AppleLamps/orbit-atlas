@@ -1,15 +1,20 @@
-"""Shared two-body geometry: UTC parsing, Earth and observer positions, and the
-Kepler and light-time solution behind every prediction. Standard library only.
+"""Shared geometry and orbit propagation: UTC parsing, Earth, planet and observer positions,
+and the perturbed and two-body orbit solutions behind every prediction. Standard library only.
 
 Orbits are heliocentric J2000 ecliptic elements in a mapping with a_au, e, i_deg,
 node_deg, peri_deg, period_days, epoch_jd and ma_deg (or tp_jd when ma_deg is None).
 Positions are heliocentric J2000 equatorial in au; Julian dates are TT, which
 approximates TDB to milliseconds.
+
+position() and heliocentric() integrate the orbit from its epoch under the Sun and the
+planets (Trajectory), and fall back on the two-body Kepler orbit (kepler_position,
+kepler_heliocentric) more than MAX_SPAN_DAYS from the epoch.
 """
 
-from bisect import bisect_right
+from bisect import bisect_right, insort
 from datetime import datetime, timezone
 from math import atan2, cos, degrees, hypot, prod, radians, remainder, sin, sqrt, tau
+from collections import OrderedDict
 from pathlib import Path
 import re
 import struct
@@ -123,7 +128,7 @@ def eccentric_anomaly(mean, e):
     raise ArithmeticError("Kepler solver did not converge")
 
 
-def heliocentric(orb, jd):
+def kepler_heliocentric(orb, jd):
     """Heliocentric J2000 equatorial position (au) of a two-body orbit at a TT Julian date."""
     a, e = orb["a_au"], orb["e"]
     node, peri, inc = map(radians, (orb["node_deg"], orb["peri_deg"], orb["i_deg"]))
@@ -139,13 +144,13 @@ def heliocentric(orb, jd):
     return x, y * cos(OBLIQUITY) - z * sin(OBLIQUITY), y * sin(OBLIQUITY) + z * cos(OBLIQUITY)
 
 
-def position(orb, obs):
-    """Astrometric RA, Dec (deg), observer distance and heliocentric distance (au).
+def kepler_position(orb, obs):
+    """Two-body astrometric RA, Dec (deg), observer distance and heliocentric distance (au).
     The body is placed at emission time and the observer at reception."""
     jd, (ox, oy, oz) = obs
     delay = 0.0
     for _ in range(6):
-        x, y, z = heliocentric(orb, jd - delay)
+        x, y, z = kepler_heliocentric(orb, jd - delay)
         dx, dy, dz = x - ox, y - oy, z - oz
         distance = hypot(dx, dy, dz)
         updated = distance * LIGHT_DAYS_AU
@@ -153,3 +158,343 @@ def position(orb, obs):
             break
         delay = updated
     return degrees(atan2(dy, dx)) % 360, degrees(atan2(dz, hypot(dx, dy))), distance, hypot(x, y, z)
+
+
+# ------------------------------------------------------------------ planets
+
+GM_SUN = 0.01720209895 ** 2  # au^3/day^2 (Gaussian constant)
+C_AU_DAY = 173.1446326846693  # speed of light, au/day
+# Keplerian elements for approximate positions of the major planets, valid 1800 to 2050
+# (E. M. Standish, JPL; ssd.jpl.nasa.gov/planets/approx_pos.html, Table 1): a (au), e,
+# I, L, longitude of perihelion, longitude of node (deg, J2000 ecliptic), each with its
+# rate per Julian century, and the Sun/planet-system mass ratio (DE440 values). They are
+# used for the inner planets, and for the outer planets outside planets.bin's years.
+PLANETS = {
+    "Mercury": ((0.38709927, 0.20563593, 7.00497902, 252.25032350, 77.45779628, 48.33076593),
+                (0.00000037, 0.00001906, -0.00594749, 149472.67411175, 0.16047689, -0.12534081),
+                6023657.33),
+    "Venus": ((0.72333566, 0.00677672, 3.39467605, 181.97909950, 131.60246718, 76.67984255),
+              (0.00000390, -0.00004107, -0.00078890, 58517.81538729, 0.00268329, -0.27769418),
+              408523.718),
+    "Earth-Moon": ((1.00000261, 0.01671123, -0.00001531, 100.46457166, 102.93768193, 0.0),
+                   (0.00000562, -0.00004392, -0.01294668, 35999.37244981, 0.32327364, 0.0),
+                   328900.5596),
+    "Mars": ((1.52371034, 0.09339410, 1.84969142, -4.55343205, -23.94362959, 49.55953891),
+             (0.00001847, 0.00007882, -0.00813131, 19140.30268499, 0.44441088, -0.29257343),
+             3098703.59),
+    "Jupiter": ((5.20288700, 0.04838624, 1.30439695, 34.39644051, 14.72847983, 100.47390909),
+                (-0.00011607, -0.00013253, -0.00183714, 3034.74612775, 0.21252668, 0.20469106),
+                1047.348625),
+    "Saturn": ((9.53667594, 0.05386179, 2.48599187, 49.95424423, 92.59887831, 113.66242448),
+               (-0.00125060, -0.00050991, 0.00193609, 1222.49362201, -0.41897216, -0.28867794),
+               3497.9018),
+    "Uranus": ((19.18916464, 0.04725744, 0.77263783, 313.23810451, 170.95427630, 74.01692503),
+               (-0.00196176, -0.00004397, -0.00242939, 428.48202785, 0.40805281, 0.04240589),
+               22902.944),
+    "Neptune": ((30.06992276, 0.00859048, 1.77004347, -55.12002969, 44.96476227, 131.78422574),
+                (0.00026291, 0.00005105, 0.00035372, 218.45945325, -0.32241464, -0.01183482),
+                19412.237),
+}
+PLANET_GM = {name: GM_SUN / ratio for name, (_, _, ratio) in PLANETS.items()}
+
+# planets.bin: DE441 system barycenters from JPL Horizons (pipeline/build_planets.py), the
+# outer planets only. Standish's elements place Jupiter and Saturn a few hundred arcseconds
+# off, and that alone leaves arcseconds of error in a main-belt orbit after a decade.
+PLANETS_BIN = Path(__file__).resolve().parent.parent / "data" / "planets.bin"
+PLANETS_BIN_ORDER = ("Jupiter", "Saturn", "Uranus", "Neptune")
+PLANETS_BIN_START_JD = 2414940.5  # 1899-10-13, four samples before 1900
+PLANETS_BIN_STEP = 20.0
+PLANETS_BIN_STOP_JD = PLANETS_BIN_START_JD + 3661 * PLANETS_BIN_STEP  # 2100-03-30
+_PLANETS_BIN = None
+
+
+def _ecliptic_to_equatorial(x, y, z):
+    return x, y * cos(OBLIQUITY) - z * sin(OBLIQUITY), y * sin(OBLIQUITY) + z * cos(OBLIQUITY)
+
+
+def planet_approximate(name, jd):
+    """Heliocentric J2000 equatorial position (au) of a planet's system barycenter from
+    Standish's approximate elements: within about 20 arcsec for the inner planets and a few
+    hundred for the outer ones between 1972 and 2100, checked against Horizons."""
+    base, rate, _ = PLANETS[name]
+    t = (jd - 2451545.0) / 36525
+    a, e, inc, mean_long, peri_long, node = (b + r * t for b, r in zip(base, rate))
+    peri, node, inc = radians(peri_long - node), radians(node), radians(inc)
+    angle = eccentric_anomaly(radians(mean_long - peri_long), e)
+    u, v = a * (cos(angle) - e), a * sqrt(1 - e * e) * sin(angle)
+    p, q = u * cos(peri) - v * sin(peri), u * sin(peri) + v * cos(peri)
+    return _ecliptic_to_equatorial(p * cos(node) - q * cos(inc) * sin(node),
+                                   p * sin(node) + q * cos(inc) * cos(node), q * sin(inc))
+
+
+def _outer_planets(jd):
+    """DE441 positions of the planets in PLANETS_BIN_ORDER, or None outside planets.bin."""
+    global _PLANETS_BIN
+    index = (jd - PLANETS_BIN_START_JD) / PLANETS_BIN_STEP
+    start = int(index) - 3
+    if start < 0 or index > (PLANETS_BIN_STOP_JD - PLANETS_BIN_START_JD) / PLANETS_BIN_STEP - 4:
+        return None
+    if _PLANETS_BIN is None:
+        _PLANETS_BIN = PLANETS_BIN.read_bytes()
+    size = 24 * len(PLANETS_BIN_ORDER)
+    block = _PLANETS_BIN[size * start: size * (start + 8)]
+    if len(block) != 8 * size:
+        raise ValueError("Incomplete planets.bin. Restore it from the repository, or rebuild it "
+                         "with python pipeline/build_planets.py.")
+    samples = list(struct.iter_unpack("<3d", block))
+    x = index - start
+    weights = [prod((x - j) / (i - j) for j in range(8) if j != i) for i in range(8)]
+    count = len(PLANETS_BIN_ORDER)
+    return [tuple(sum(w * samples[k * count + p][axis] for k, w in enumerate(weights)) for axis in range(3))
+            for p in range(count)]
+
+
+def planet(name, jd):
+    """Heliocentric J2000 equatorial position (au) of a planet's system barycenter: DE441
+    from planets.bin for the outer planets, earth.bin for Earth (the planet, not the
+    Earth-Moon barycenter), Standish's elements otherwise."""
+    if name in PLANETS_BIN_ORDER:
+        outer = _outer_planets(jd)
+        if outer is not None:
+            return outer[PLANETS_BIN_ORDER.index(name)]
+    if name == "Earth-Moon" and EARTH_FIRST_JD <= jd < EARTH_LAST_JD - 4:
+        return earth(jd)
+    return planet_approximate(name, jd)
+
+
+def _perturbers(jd):
+    """(GM, heliocentric equatorial position) of each planet system at a TT Julian date."""
+    outer = _outer_planets(jd)
+    out = []
+    for name, gm in PLANET_GM.items():
+        if outer is not None and name in PLANETS_BIN_ORDER:
+            out.append((gm, outer[PLANETS_BIN_ORDER.index(name)]))
+        else:
+            out.append((gm, planet(name, jd)))
+    return out
+
+
+def sun_barycentric(jd):
+    """Position (au) of the Sun relative to the barycenter of the Sun and the planets."""
+    total, sx, sy, sz = GM_SUN, 0.0, 0.0, 0.0
+    for gm, (px, py, pz) in _perturbers(jd):
+        total += gm
+        sx, sy, sz = sx - gm * px, sy - gm * py, sz - gm * pz
+    return sx / total, sy / total, sz / total
+
+
+def _sun_barycentric_state(jd):
+    """(position, velocity) of the Sun about the barycenter; velocity by central difference."""
+    before, after = sun_barycentric(jd - 0.5), sun_barycentric(jd + 0.5)
+    return sun_barycentric(jd), tuple(b - a for a, b in zip(before, after))
+
+
+def _barycentric_acceleration(jd, r, v, mu):
+    """Acceleration (au/day^2) of a body at barycentric r, v: the Sun with its first-order
+    general relativistic term, and each planet system as a point mass."""
+    perturbers = _perturbers(jd)
+    total, sx, sy, sz = GM_SUN, 0.0, 0.0, 0.0
+    for gm, (px, py, pz) in perturbers:
+        total += gm
+        sx, sy, sz = sx - gm * px, sy - gm * py, sz - gm * pz
+    sx, sy, sz = sx / total, sy / total, sz / total
+    x, y, z = r[0] - sx, r[1] - sy, r[2] - sz  # heliocentric
+    r2 = x * x + y * y + z * z
+    dist = sqrt(r2)
+    k = -mu / (r2 * dist)
+    vx, vy, vz = v
+    g = mu / (C_AU_DAY * C_AU_DAY * dist * r2)
+    radial = g * (4 * mu / dist - (vx * vx + vy * vy + vz * vz))
+    along = 4 * g * (x * vx + y * vy + z * vz)
+    ax = (k + radial) * x + along * vx
+    ay = (k + radial) * y + along * vy
+    az = (k + radial) * z + along * vz
+    for gm, (px, py, pz) in perturbers:
+        dx, dy, dz = px - x, py - y, pz - z  # both heliocentric, so the difference is frame-free
+        d3 = (dx * dx + dy * dy + dz * dz) ** 1.5
+        ax, ay, az = ax + gm * dx / d3, ay + gm * dy / d3, az + gm * dz / d3
+    return ax, ay, az
+
+
+def state_from_elements(orb):
+    """(TT Julian date, position, velocity) at the orbit epoch, heliocentric J2000 equatorial,
+    in au and au/day. The two-body mean motion of the elements sets the Sun's GM."""
+    a, e = orb["a_au"], orb["e"]
+    node, peri, inc = map(radians, (orb["node_deg"], orb["peri_deg"], orb["i_deg"]))
+    rate = tau / orb["period_days"]
+    jd = orb["epoch_jd"]
+    mean = (rate * (jd - orb["tp_jd"]) if orb["ma_deg"] is None else radians(orb["ma_deg"]))
+    angle = eccentric_anomaly(mean, e)
+    root = sqrt(1 - e * e)
+    u, v = a * (cos(angle) - e), a * root * sin(angle)
+    speed = rate * a / (1 - e * cos(angle))  # sqrt(mu * a) / r
+    du, dv = -speed * sin(angle), speed * root * cos(angle)
+
+    def rotate(u, v):
+        p, q = u * cos(peri) - v * sin(peri), u * sin(peri) + v * cos(peri)
+        return _ecliptic_to_equatorial(p * cos(node) - q * cos(inc) * sin(node),
+                                       p * sin(node) + q * cos(inc) * cos(node), q * sin(inc))
+    return jd, rotate(u, v), rotate(du, dv)
+
+
+# Dormand-Prince 5(4) coefficients.
+_DP_C = (0, 1 / 5, 3 / 10, 4 / 5, 8 / 9, 1, 1)
+_DP_A = ((), (1 / 5,), (3 / 40, 9 / 40), (44 / 45, -56 / 15, 32 / 9),
+         (19372 / 6561, -25360 / 2187, 64448 / 6561, -212 / 729),
+         (9017 / 3168, -355 / 33, 46732 / 5247, 49 / 176, -5103 / 18656),
+         (35 / 384, 0, 500 / 1113, 125 / 192, -2187 / 6784, 11 / 84))
+_DP_E = (71 / 57600, 0, -71 / 16695, 71 / 1920, -17253 / 339200, 22 / 525, -1 / 40)
+TOLERANCE = 1e-11  # local error per step, relative to the size of position and velocity
+MAX_SPAN_DAYS = 100 * 365.25  # longest integration from an orbit epoch
+
+
+def two_body_drift_au(orb, years):
+    """Typical displacement (au) of the two-body model from the truth after a number of years
+    from the epoch. Measured against JPL Horizons (December 2026) for 132 objects at 0.5 to
+    10.5 years and 22 objects out to 65 years: about 0.0006 AU x years^2 for the first few
+    years and then about 0.002 AU per year for orbits that stay beyond 7 AU; for orbits that
+    come within 7 AU of the Sun, about 0.001 AU x years^2 and then 0.012 AU per year.
+    Individual objects differ from this by a factor of about 5."""
+    q = orb["a_au"] * (1 - orb["e"])
+    return (min(1e-3 * years * years, 0.012 * years) if q < 7
+            else min(6e-4 * years * years, 0.002 * years))
+
+
+def perturbed_span(orb, jd):
+    """Whether a time is close enough to the orbit epoch for the perturbed model."""
+    return abs(jd - orb["epoch_jd"]) <= MAX_SPAN_DAYS
+
+
+class Trajectory:
+    """An orbit carried from its epoch by numerical integration about the solar-system
+    barycenter, under the Sun (with general relativity) and the planets from Mercury to
+    Neptune. Every accepted step is kept, so later times start from the nearest one.
+    With perturbed=False it is the two-body Kepler orbit, heliocentric, for testing."""
+
+    def __init__(self, orb, perturbed=True):
+        jd, r, v = state_from_elements(orb)
+        self.mu = (tau / orb["period_days"]) ** 2 * orb["a_au"] ** 3
+        self.perturbed = perturbed
+        self.epoch = jd
+        if perturbed:
+            sun_r, sun_v = _sun_barycentric_state(jd)
+            r = tuple(a + b for a, b in zip(r, sun_r))
+            v = tuple(a + b for a, b in zip(v, sun_v))
+        self.times = [jd]           # sorted
+        self.states = {jd: r + v}   # barycentric when perturbed
+        self.steps = 0
+
+    def _derivative(self, jd, y):
+        if self.perturbed:
+            return y[3:] + _barycentric_acceleration(jd, y[:3], y[3:], self.mu)
+        x, yy, z = y[:3]
+        k = -self.mu / (x * x + yy * yy + z * z) ** 1.5
+        return y[3:] + (k * x, k * yy, k * z)
+
+    def _keep(self, jd, y):
+        if jd not in self.states:
+            insort(self.times, jd)
+            self.states[jd] = y
+
+    def _integrate(self, jd0, y, jd1):
+        direction = 1 if jd1 >= jd0 else -1
+        h = direction * min(4.0, abs(jd1 - jd0))
+        jd, k1 = jd0, self._derivative(jd0, y)
+        while (jd1 - jd) * direction > 1e-9:
+            if abs(h) > abs(jd1 - jd):
+                h = jd1 - jd
+            ks = [k1]
+            for stage in range(1, 7):
+                weights = _DP_A[stage]
+                yi = tuple(y[i] + h * sum(w * k[i] for w, k in zip(weights, ks)) for i in range(6))
+                ks.append(self._derivative(jd + _DP_C[stage] * h, yi))
+            # yi from the last stage is the fifth-order solution (first same as last).
+            err = [h * sum(w * k[i] for w, k in zip(_DP_E, ks)) for i in range(6)]
+            ratio = max(sqrt(sum(c * c for c in err[:3])) / sqrt(sum(c * c for c in yi[:3])),
+                        sqrt(sum(c * c for c in err[3:])) / sqrt(sum(c * c for c in yi[3:]))) / TOLERANCE
+            self.steps += 1
+            if ratio <= 1:
+                jd, y, k1 = (jd1 if abs(jd1 - jd - h) < 1e-9 else jd + h), yi, ks[6]
+                self._keep(jd, y)
+            h *= min(4.0, max(0.2, 0.9 * (ratio or 1e-10) ** -0.2))
+        return y
+
+    def _barycentric(self, jd):
+        if jd not in self.states:
+            if abs(jd - self.epoch) > MAX_SPAN_DAYS:
+                raise ValueError(f"{abs(jd - self.epoch) / 365.25:.0f} years from the orbit epoch; "
+                                 "the perturbed model integrates up to 100 years")
+            i = bisect_right(self.times, jd)
+            # Start from the nearest kept state on the side of the epoch, so a step
+            # never has to cross back over ground already covered.
+            candidates = [t for t in self.times[max(0, i - 1): i + 1]]
+            start = min(candidates, key=lambda t: abs(t - jd))
+            # The last step can stop a hair short of jd; the state is kept under jd itself.
+            self._keep(jd, self._integrate(start, self.states[start], jd))
+        return self.states[jd]
+
+    def state(self, jd):
+        """(position, velocity) at a TT Julian date, heliocentric J2000 equatorial."""
+        y = self._barycentric(jd)
+        if not self.perturbed:
+            return y[:3], y[3:]
+        sun_r, sun_v = _sun_barycentric_state(jd)
+        return (tuple(a - b for a, b in zip(y[:3], sun_r)), tuple(a - b for a, b in zip(y[3:], sun_v)))
+
+    def heliocentric(self, jd):
+        """Position (au) at a TT Julian date, heliocentric J2000 equatorial."""
+        y = self._barycentric(jd)
+        if not self.perturbed:
+            return y[:3]
+        return tuple(a - b for a, b in zip(y[:3], sun_barycentric(jd)))
+
+    def position(self, obs):
+        """Astrometric RA, Dec (deg), observer distance and heliocentric distance (au),
+        with the body moved back along its path for light time."""
+        jd, (ox, oy, oz) = obs
+        r, v = self.state(jd)
+        k = -self.mu / sum(c * c for c in r) ** 1.5
+        delay = 0.0
+        for _ in range(6):
+            x, y, z = (r[i] - v[i] * delay + 0.5 * k * r[i] * delay * delay for i in range(3))
+            dx, dy, dz = x - ox, y - oy, z - oz
+            distance = hypot(dx, dy, dz)
+            updated = distance * LIGHT_DAYS_AU
+            if abs(updated - delay) < 1e-10:
+                break
+            delay = updated
+        return (degrees(atan2(dy, dx)) % 360, degrees(atan2(dz, hypot(dx, dy))),
+                distance, hypot(x, y, z))
+
+
+_TRAJECTORIES = OrderedDict()
+_ELEMENT_KEYS = ("epoch_jd", "a_au", "e", "i_deg", "node_deg", "peri_deg", "ma_deg", "tp_jd", "period_days")
+
+
+def trajectory(orb):
+    """The cached perturbed Trajectory for an orbit, keyed by its elements."""
+    key = tuple(orb[k] for k in _ELEMENT_KEYS)
+    found = _TRAJECTORIES.get(key)
+    if found is None:
+        found = _TRAJECTORIES[key] = Trajectory(orb)
+        if len(_TRAJECTORIES) > 256:
+            _TRAJECTORIES.popitem(last=False)
+    else:
+        _TRAJECTORIES.move_to_end(key)
+    return found
+
+
+def heliocentric(orb, jd):
+    """Heliocentric J2000 equatorial position (au) at a TT Julian date: perturbed within
+    MAX_SPAN_DAYS of the epoch, two-body beyond."""
+    if perturbed_span(orb, jd):
+        return trajectory(orb).heliocentric(jd)
+    return kepler_heliocentric(orb, jd)
+
+
+def position(orb, obs):
+    """Astrometric RA, Dec (deg), observer distance and heliocentric distance (au): perturbed
+    within MAX_SPAN_DAYS of the epoch, two-body beyond."""
+    if perturbed_span(orb, obs[0]):
+        return trajectory(orb).position(obs)
+    return kepler_position(orb, obs)

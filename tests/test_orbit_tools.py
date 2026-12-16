@@ -115,9 +115,9 @@ class PathSearchTests(unittest.TestCase):
                 self.assertEqual(r["candidate_tracklets"], r["lead_count"] + r["motion_inconsistent_excluded"])
                 self.assertGreaterEqual(r["candidate_observations"], r["candidate_tracklets"])
                 self.assertNotIn("candidates_in_radius", r)
-                # Six years before the epoch a TNO's two-body error is about a minute of arc.
-                self.assertGreater(r["reliability"]["model_error_arcsec_estimate"], 40)
-                self.assertLess(r["reliability"]["model_error_arcsec_estimate"], 120)
+                # Six years before the epoch a TNO's two-body error was about a minute of arc;
+                # the perturbed model's is hundredths of an arcsecond.
+                self.assertLess(r["reliability"]["model_error_arcsec_estimate"], 0.1)
                 self.assertEqual(r["leads"][0]["tracklet_first_utc"][:10], r["leads"][0]["utc"][:10])
                 both = ot.itf_path_search("486958", "2020-04-25", "2020-05-10", radius_arcsec=5,
                                           include_inconsistent=True)

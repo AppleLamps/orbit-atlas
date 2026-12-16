@@ -25,15 +25,18 @@ def offset(a, b):
 
 class EstimateTests(unittest.TestCase):
     def test_sedna_estimate_covers_the_real_difference(self):
-        # Report bug 4: the estimate was 0.105 arcsec while Sedna sat 0.41 arcsec from Horizons.
-        (when, (ra, dec, _)), = HORIZONS["90377"].items()
+        # Report bug 4: the estimate was 0.105 arcsec while Sedna sat 0.41 arcsec from Horizons,
+        # nearly all of it two-body error. With the planets modelled it sits 0.004 arcsec away,
+        # and the orbit uncertainty, close to Horizons' own 3-sigma, dominates the estimate.
+        (when, (ra, dec, three_sigma)), = HORIZONS["90377"].items()
         r = predict_orbit("Sedna", when, "X05")
         actual = offset((ra, dec), (r["ra_deg"], r["dec_deg"]))
         rel = r["reliability"]
-        self.assertAlmostEqual(actual, 0.41, delta=0.05)
+        self.assertLess(actual, 0.02)
         self.assertGreater(rel["position_error_arcsec_estimate"], actual)
-        self.assertLess(rel["position_error_arcsec_estimate"], 5 * actual)
-        self.assertGreater(rel["model_error_arcsec_estimate"], rel["uncertainty_3sigma_arcsec_estimate"])
+        self.assertLess(three_sigma / 3, rel["uncertainty_3sigma_arcsec_estimate"])
+        self.assertLess(rel["uncertainty_3sigma_arcsec_estimate"], three_sigma * 3)
+        self.assertLess(rel["model_error_arcsec_estimate"], rel["uncertainty_3sigma_arcsec_estimate"])
         self.assertEqual(rel["level"], "good")
 
     def test_long_unobserved_orbit_estimate_matches_horizons(self):
@@ -47,11 +50,14 @@ class EstimateTests(unittest.TestCase):
     def test_model_error_grows_with_time_and_nearness(self):
         def model(name, when):
             return predict_orbit(name, when, "500")["reliability"]["model_error_arcsec_estimate"]
-        self.assertLess(model("Sedna", "2026-12-14"), 1)
-        self.assertLess(model("Sedna", "2028-12-14"), 30)
-        self.assertGreater(model("Ceres", "2028-12-14"), 120)     # Horizons: about 570 arcsec off
-        self.assertGreater(model("Ceres", "2036-12-14"), 3600)    # Horizons: about 4400 arcsec off
-        self.assertGreater(model("Ceres", "2028-12-14"), model("Sedna", "2028-12-14"))
+        self.assertLess(model("Sedna", "2026-12-14"), 0.1)
+        self.assertLess(model("Sedna", "2028-12-14"), 0.1)
+        # Horizons: Ceres was 570 and 4400 arcsec from two-body in 2028 and 2036, and within
+        # 0.04 arcsec of the perturbed model through 2041.
+        self.assertLess(model("Ceres", "2028-12-14"), 1)
+        self.assertLess(model("Ceres", "2036-12-14"), 5)
+        self.assertGreater(model("Ceres", "2036-12-14"), model("Ceres", "2028-12-14"))
+        self.assertGreater(model("Ceres", "2036-12-14"), model("Sedna", "2036-12-14"))
 
     def test_estimates_are_capped_at_the_whole_sky(self):
         # Report bug 3: 2016 LB89 reported "30433.6 degrees".
@@ -70,11 +76,17 @@ class EstimateTests(unittest.TestCase):
                 self.assertEqual(rel["level"], "good")
                 self.assertLess(rel["position_error_arcsec_estimate"], 60)
                 self.assertIsNone(rel["warning"])
+        # Two-body, these were minutes of arc off and not good; integrated, they stay good.
         for name, when in (("Ceres", "2029-06-01"), ("Hektor", "2031-12-14"), ("Sedna", "2046-12-14")):
             with self.subTest(name=name):
                 rel = predict_orbit(name, when, "500")["reliability"]
-                self.assertNotEqual(rel["level"], "good")
-                self.assertGreater(rel["position_error_arcsec_estimate"], 60)
+                self.assertEqual(rel["level"], "good")
+                self.assertLess(rel["position_error_arcsec_estimate"], 60)
+        # An orbit unobserved for decades is not good, whatever the model.
+        (when, _), = HORIZONS["1999 OC4"].items()
+        rel = predict_orbit("1999 OC4", when, "500")["reliability"]
+        self.assertNotEqual(rel["level"], "good")
+        self.assertGreater(rel["position_error_arcsec_estimate"], 60)
 
 
 class SkyMatchTests(unittest.TestCase):
@@ -125,9 +137,11 @@ class PredictOrbitContextTests(unittest.TestCase):
     def test_long_range_model_error_keeps_growing(self):
         def model(name, when):
             return predict_orbit(name, when, "500", solution="primary")["reliability"]["model_error_arcsec_estimate"]
-        # Horizons: distant objects are about 100 arcsec off at 15 years and 750 at 65 years.
-        self.assertGreater(model("Sedna", "2091-12-14"), 2 * model("Sedna", "2041-12-14"))
-        self.assertGreater(model("Eris", "2091-12-14"), 200)
+        # Horizons: two-body put distant objects about 100 arcsec off at 15 years and 400 at 65;
+        # Sedna, Eris and Arrokoth stayed within 0.02 arcsec of the perturbed model.
+        self.assertGreater(model("Sedna", "2091-12-14"), model("Sedna", "2041-12-14"))
+        self.assertLess(model("Sedna", "2091-12-14"), 0.1)
+        self.assertLess(model("Eris", "2091-12-14"), 0.1)
 
     def test_non_numeric_elements_name_the_field(self):
         orbit = {"epoch_jd": 2461200.5, "a_au": "ten", "e": 0.1, "i_deg": 5, "node_deg": 10,

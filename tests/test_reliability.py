@@ -33,14 +33,20 @@ class ReliabilityTests(unittest.TestCase):
                 self.assertIsNone(r["reliability"]["warning"])
                 self.assertNotIn("warning", r)
 
-    def test_two_body_drift_far_from_epoch(self):
-        # Horizons puts Ceres 1.2 degrees from the two-body position in 2036.
+    def test_far_from_epoch_the_planets_keep_ceres_on_track(self):
+        # Horizons puts Ceres 1.2 degrees from the two-body position in 2036; the perturbed
+        # model stays within 0.04 arcsec of it out to 2041.
         r = predict_orbit("Ceres", "2035-01-01T00:00:00Z", "500")
-        self.assertEqual(r["reliability"]["level"], "unconstrained")
-        self.assertGreater(r["reliability"]["model_error_arcsec_estimate"], 3600)
-        self.assertIn("two-body model error", r["warning"])
+        self.assertEqual(r["reliability"]["level"], "good")
+        self.assertLess(r["reliability"]["model_error_arcsec_estimate"], 5)
+        self.assertIn("planets", r["model"])
         near = predict_orbit("Ceres", "2026-12-14T08:00:00Z", "500")["reliability"]
-        self.assertEqual(near["level"], "good")  # half a year from the epoch: tens of arcseconds
+        self.assertEqual(near["level"], "good")
+
+    def test_beyond_a_century_the_model_is_two_body(self):
+        r = predict_orbit("3D", "2027-01-01T00:00:00Z", "500")
+        self.assertIn("Two-body", r["model"])
+        self.assertIn("two-body model error", r["warning"])
 
     def test_supplied_orbit_has_unknown_reliability(self):
         orbit = {"epoch_jd": 2461000.5, "a_au": 44.0, "e": 0.05, "i_deg": 2.0,

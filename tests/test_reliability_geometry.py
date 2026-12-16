@@ -30,10 +30,16 @@ class EarthApproachTests(unittest.TestCase):
         self.assertIn("closest_earth_approach_since_epoch", r["reliability"])
         self.assertTrue(r["reliability"]["closest_earth_approach_since_epoch"]["utc"].startswith("2029-04-1"))
 
-    def test_near_earth_objects_are_never_good(self):
+    def test_near_earth_objects_away_from_encounters_can_be_good(self):
+        # Earth and the other planets are modelled, so a well-observed near-Earth object is
+        # rated on its own terms until an encounter. Before the 2029 flyby Apophis stayed
+        # within an arcsecond of Horizons.
         r = predict_orbit("Apophis", "2026-12-19T00:00:00Z", "500")
-        self.assertEqual(r["reliability"]["level"], "weak")
-        self.assertTrue(any("near-Earth object" in x for x in r["reliability"]["reasons"]))
+        self.assertEqual(r["reliability"]["level"], "good")
+        self.assertFalse(any("near-Earth object" in x for x in r["reliability"]["reasons"]))
+        before = predict_orbit("Apophis", "2029-04-10T00:00:00Z", "500")["reliability"]
+        self.assertNotEqual(before["level"], "unconstrained")
+        self.assertIn("Earth's gravity", " ".join(before["reasons"]))
 
     def test_distant_objects_stay_good(self):
         r = predict_orbit("Sedna", "2027-01-01T00:00:00Z", "X05")
@@ -65,7 +71,8 @@ class SolutionChoiceTests(unittest.TestCase):
         self.assertEqual(auto["reliability"]["level"], "good")
         primary = predict_orbit("Pluto", "2027-01-01T00:00:00Z", "X05", solution="primary")
         gap = hypot(*sky._offset((auto["ra_deg"], auto["dec_deg"]), (primary["ra_deg"], primary["dec_deg"])))
-        self.assertGreater(gap, 100)  # the stale 2016 orbit is about 111 arcsec off
+        # Two-body, the 2016 orbit was 111 arcsec off by 2027; integrated, the two agree.
+        self.assertLess(gap, 1)
 
     def test_auto_keeps_a_current_jpl_orbit(self):
         r = predict_orbit("Arrokoth", "2026-06-01T03:00:00Z", "X05")
@@ -82,7 +89,7 @@ class SolutionChoiceTests(unittest.TestCase):
 
 class SkyMatchReliabilityTests(unittest.TestCase):
     def test_each_match_is_rated(self):
-        r = sky.sky_match(255.89525222550813, -23.414838682663348, "2026-12-14T00:00:00Z", "X05", 5)
+        r = sky.sky_match(255.886934315, -23.414915953, "2026-12-14T00:00:00Z", "X05", 5)  # Horizons
         lb89 = next(m for m in r["matches"] if m["designation"] == "2016 LB89")
         self.assertEqual(lb89["reliability"]["level"], "unconstrained")
         self.assertIsNone(lb89["n_oppositions"])  # its flagged MPC fit's count is withheld

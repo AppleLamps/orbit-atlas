@@ -1,4 +1,5 @@
-"""Offline two-body predictions for the catalog's trans-Neptunian objects."""
+"""Offline predictions for the catalog's trans-Neptunian objects: a two-body screen, then
+the perturbed model (orbit_atlas/ephemeris.py) for every solution near the field."""
 
 from contextlib import closing
 from datetime import timedelta
@@ -8,10 +9,29 @@ from orbit_atlas.atlas import _has_table, connect, duplicates_for, flag_note
 from orbit_atlas import ephemeris
 from orbit_atlas.ephemeris import SITES, observer as _observer, offset as _offset, parse_utc as _time
 
+# The screen admits solutions within the radius plus SCREEN_FACTOR times the two-body model's
+# typical error (which individual orbits exceed by up to about 5) plus SCREEN_PAD_ARCSEC.
+SCREEN_FACTOR = 10
+SCREEN_PAD_ARCSEC = 2.0
+# Above this many admitted solutions (a very wide radius), predictions stay two-body.
+REFINE_LIMIT = 300
+
 
 def _predict(row, obs):
-    """Astrometric RA and Dec (degrees) of a catalog orbit row."""
+    """Astrometric RA and Dec (degrees) of a catalog orbit row, from the perturbed model."""
     return ephemeris.position(row, obs)[:2]
+
+
+def _predict_two_body(row, obs):
+    return ephemeris.kepler_position(row, obs)[:2]
+
+
+def _screen(row, obs):
+    """Two-body (RA, Dec) and the margin (arcsec) to add to the radius for this solution."""
+    ra, dec, delta, _ = ephemeris.kepler_position(row, obs)
+    years = abs(obs[0] - row["epoch_jd"]) / 365.25
+    drift = ephemeris.two_body_drift_au(row, years) / max(delta, 1e-6) * 206264.8
+    return (ra, dec), SCREEN_FACTOR * drift + SCREEN_PAD_ARCSEC
 
 
 def _usable(row):
@@ -71,11 +91,11 @@ def _excluded_solutions(db):
     return rows
 
 
-def _orbit_prediction(row, first, observer, second, start, end, observed, hours, radius):
-    predicted = _predict(row, observer)
+def _orbit_prediction(row, first, observer, second, start, end, observed, hours, radius, predict=_predict):
+    predicted = predict(row, observer)
     sep = hypot(*_offset(first, predicted))
-    predicted2 = _predict(row, end)
-    initial = predicted if start is None else _predict(row, start)
+    predicted2 = predict(row, end)
+    initial = predicted if start is None else predict(row, start)
     offset = _offset(initial, predicted2)
     arc = row["arc_days"]
     item = {k: row[k] for k in (
@@ -157,16 +177,19 @@ def sky_match(
                 solutions_skipped += 1
                 continue
             try:
-                position = _predict(row, observer)
+                screened, margin = _screen(row, observer)
             except (ArithmeticError, OverflowError, ValueError):
                 solutions_skipped += 1
                 continue
-            # Most solutions are nowhere near the field. Group first, then compute
-            # second-exposure predictions only for objects with a first-position hit.
+            # Most solutions are nowhere near the field. Screen with the fast two-body model,
+            # then compute perturbed predictions only for objects that pass.
             run = work.setdefault(row["id"], [False, []])
-            run[0] |= hypot(*_offset(first, position)) <= radius
+            run[0] |= hypot(*_offset(first, screened)) <= radius + margin
             run[1].append(row)
         duplicates = {i: duplicates_for(c, i) for i, (hit, _) in work.items() if hit}
+    admitted = sum(len(rows) for hit, rows in work.values() if hit)
+    refine = admitted <= REFINE_LIMIT
+    predict = _predict if refine else _predict_two_body
     for hit, rows in work.values():
         if not hit:
             continue
@@ -174,7 +197,7 @@ def sky_match(
         for row in rows:
             try:
                 predicted.append(_orbit_prediction(
-                    row, first, observer, second, start, end, observed, hours, radius
+                    row, first, observer, second, start, end, observed, hours, radius, predict
                 ))
             except (ArithmeticError, OverflowError, ValueError):
                 solutions_skipped += 1
@@ -205,7 +228,12 @@ def sky_match(
     return {
         "snapshot_utc": snapshot, "snapshot_date": snapshot, "observatory": code, "class": "TNO",
         "observability": observability(first[0], first[1], site(t, code)),
-        "model": "Approximate topocentric J2000, two-body with light time",
+        "model": ("Topocentric J2000 with light time. Solutions are screened with the two-body model "
+                  "and predicted by integrating each orbit under the Sun and the planets"
+                  if refine else
+                  f"Topocentric J2000, two-body with light time: the radius admitted {admitted} solutions, "
+                  f"more than the {REFINE_LIMIT} that are integrated with the planets, so expect the "
+                  "two-body model's errors (minutes of arc a few years from an orbit's epoch)"),
         "scanned": len(scanned), "skipped": len(scanned)-len(work),
         "solutions_scanned": solutions_scanned, "solutions_skipped": solutions_skipped,
         "excluded_solutions": excluded,
@@ -214,7 +242,7 @@ def sky_match(
         ),
         **({} if matches else {"note": (
             "No cataloged TNO orbit falls within the radius. This does not establish a discovery: "
-            "the catalog is a snapshot, Sky Match covers TNOs only with two-body orbits, and the object "
+            "the catalog is a snapshot, Sky Match covers TNOs only, and the object "
             "may be a known body outside that set. Check MPChecker or SkyBoT and the MPC before "
             "reporting it as new.")}),
         "observed_motion": _motion(observed, hours) if second else None,

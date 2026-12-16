@@ -8,7 +8,9 @@ along an orbit's predicted path. Standard library only.
 An orbit is a catalog designation or name, or JSON elements: heliocentric J2000 ecliptic
 epoch_jd, a_au (or q_au), e (below 1), i_deg, node_deg, peri_deg, and ma_deg (or tp_jd).
 Optional keys: label, and arc as [first_utc_date, last_utc_date] for the radius growth model.
-Predictions are two-body with light time (orbit_atlas/ephemeris.py). Leads from the ITF are never official linkages.
+Predictions integrate the orbit under the Sun and the planets, with light time, up to 100 years
+from the orbit epoch, and are two-body beyond (orbit_atlas/ephemeris.py). Leads from the ITF are
+never official linkages.
 """
 
 import argparse
@@ -24,7 +26,7 @@ from orbit_atlas import itf_index as itf
 from orbit_atlas.atlas import _has_table, connect, duplicates_for, resolve
 from orbit_atlas.ephemeris import (
     EARTH_FIRST_JD, EARTH_LAST_JD, SITES, earth, heliocentric, observer,
-    offset as _offset, parse_utc as _time, position,
+    offset as _offset, parse_utc as _time, perturbed_span, position, trajectory, two_body_drift_au,
 )
 from orbit_atlas.itf_query import _cells
 
@@ -225,7 +227,7 @@ def _catalog_orbit(label, solution="primary", near_jd=None):
                                 "orbit_flags (fitted with another object's observations), so the JPL orbit "
                                 "is used.")
     out["label"] = r["name"] or r["designation"]
-    out["id"], out["designation"] = r["id"], r["designation"]
+    out["id"], out["designation"], out["kind"] = r["id"], r["designation"], r["kind"]
     return out
 
 
@@ -249,22 +251,28 @@ def _years_outside(orb, jds):
 
 
 def _closest_earth_approach(orb, jd_from, jd_to):
-    """(distance au, TT JD) of the closest approach to Earth between two dates, by sampling.
-    Only the part inside the Earth ephemeris (1972 to 2099) is searched."""
+    """(distance au, TT JD) of the closest approach to Earth between two dates on the predicted
+    path, by sampling and then refining. Only the part inside the Earth ephemeris (1972 to
+    2099) is searched. On the perturbed path the samples are the integrator's own steps,
+    which shorten near Earth."""
     lo, hi = max(min(jd_from, jd_to), EARTH_FIRST_JD), min(max(jd_from, jd_to), EARTH_LAST_JD - 4)
     if hi <= lo:
         return None
-    step = max(0.5, (hi - lo) / 4000)
-    best, when, jd = None, None, lo
-    while True:
+    if perturbed_span(orb, lo) and perturbed_span(orb, hi):
+        path = trajectory(orb)
+        path.heliocentric(lo), path.heliocentric(hi)
+        samples = [t for t in path.times if lo <= t <= hi]
+    else:
+        step = max(0.5, (hi - lo) / 4000)
+        samples = sorted(set([lo + i * step for i in range(int((hi - lo) / step) + 1)] + [hi]))
+    best, when = None, None
+    for jd in samples:
         d = dist(heliocentric(orb, jd), earth(jd))
         if best is None or d < best:
             best, when = d, jd
-        if jd >= hi:
-            break
-        jd = min(hi, jd + step)
     # refine around the sampled minimum
-    a, b = max(lo, when - step), min(hi, when + step)
+    i = samples.index(when)
+    a, b = samples[max(0, i - 1)], samples[min(len(samples) - 1, i + 1)]
     for _ in range(40):
         m1, m2 = a + (b - a) / 3, b - (b - a) / 3
         if dist(heliocentric(orb, m1), earth(m1)) < dist(heliocentric(orb, m2), earth(m2)):
@@ -310,8 +318,6 @@ def _intrinsic(orb):
         soft.append(f"condition code {u}")
     if q.get("n_oppositions") == 1 and (arc is None or arc > 30):
         soft.append("observed at a single opposition")
-    if q.get("neo") == "Y" or (q.get("q_au") or orb["a_au"] * (1 - orb["e"])) < 1.3:
-        soft.append("near-Earth object: the pull of Earth and the other planets is not modelled")
     if level is None:
         unconstrained = [h for h in hard]
         level = "unconstrained" if unconstrained else "weak" if soft else "good"
@@ -400,26 +406,36 @@ def _size(arcsec):
     return f"{arcsec:.2g} arcseconds" if arcsec < 10 else f"{arcsec:.0f} arcseconds"
 
 
-def model_error_estimate(orb, jds):
-    """Typical error (arcsec) of the two-body model itself at the given TT Julian dates.
-
-    The model ignores the planets, so positions drift from the truth as the time from the
-    orbit epoch grows. Measured against JPL Horizons (December 2026) for 132 objects at 0.5
-    to 10.5 years and 22 objects out to 65 years: the displacement is about 0.0006 AU x
-    years^2 for the first few years and then about 0.002 AU per year for orbits that stay
-    beyond 7 AU; for orbits that come within 7 AU of the Sun, where Jupiter acts directly,
-    about 0.001 AU x years^2 and then about 0.012 AU per year. Individual objects differ
-    from this by a factor of about 5, more for comets and after close planetary encounters."""
+def _perturbed_shift_au(orb, years):
+    """Typical displacement (au) of the perturbed model from JPL Horizons, measured in December
+    2026 for 110 objects of every class at 0.5 to 20 years from the epoch (660 positions) and
+    five more out to 65 years. The median was 0.005 to 0.04 arcsec in every class; this follows
+    the 75th percentile. It grows as years^2: orbits within 7 AU of the Sun feel the planets
+    left out (the Moon apart from Earth, the asteroids) and the approximate inner-planet
+    positions most. Comets also feel outgassing forces, which are not modelled."""
     q = orb["a_au"] * (1 - orb["e"])
+    rate = 2e-8 if orb.get("kind") == "comet" else 5e-9 if q < 7 else 5e-10
+    return rate * years * years
+
+
+PERTURBED_FLOOR_ARCSEC = 0.01  # agreement with Horizons near the epoch, for every orbit
+
+
+def model_error_estimate(orb, jds):
+    """Typical error (arcsec) of the prediction model itself at the given TT Julian dates:
+    the perturbed model within 100 years of the orbit epoch, the two-body model beyond.
+    Individual objects can differ from this by a factor of about 5, more for comets and
+    after close planetary encounters."""
     worst = 0.0
     for jd in jds:
         years = abs(jd - orb["epoch_jd"]) / 365.25
-        shift = (min(1e-3 * years * years, 0.012 * years) if q < 7
-                 else min(6e-4 * years * years, 0.002 * years))
+        perturbed = perturbed_span(orb, jd)
+        shift = _perturbed_shift_au(orb, years) if perturbed else two_body_drift_au(orb, years)
         helio = heliocentric(orb, jd)
         delta = (dist(helio, earth(jd)) if EARTH_FIRST_JD <= jd < EARTH_LAST_JD - 4
                  else sqrt(sum(x * x for x in helio)))
-        worst = max(worst, shift / max(delta, 1e-6) * 206264.8)
+        angle = shift / max(delta, 1e-6) * 206264.8
+        worst = max(worst, hypot(angle, PERTURBED_FLOOR_ARCSEC) if perturbed else angle)
     return min(worst, MAX_ARCSEC)
 
 
@@ -429,27 +445,36 @@ def reliability(orb, times):
     level is good (estimated error under 60 arcsec), weak (up to 1 degree, or a weakly
     determined orbit), unconstrained (worse, or an Earth encounter) or unknown (no uncertainty
     information: a supplied orbit, or a catalog orbit without a condition code or sigma).
-    position_error_arcsec_estimate combines the orbit-fit uncertainty with the two-body
+    position_error_arcsec_estimate combines the orbit-fit uncertainty with the prediction
     model's own error. warning is a sentence to pass on whenever it is present."""
     jds = [_jd_utc(t) for t in times]
     years_epoch = max(abs(jd - orb["epoch_jd"]) for jd in jds) / 365.25
     outside = _years_outside(orb, jds)
     level, hard, soft = _intrinsic(orb)
 
-    # 1. Earth encounters break a two-body model whatever the orbit quality.
+    # 1. Close Earth encounters. Earth's gravity is modelled, with the Moon's mass added to
+    # Earth's, but an encounter magnifies any error in the orbit, and inside about 0.01 AU the
+    # Moon's separate pull matters. Against Horizons, Apophis stayed within an arcsecond until
+    # three days before its 2029 flyby and was off by degrees afterwards.
+    perturbed = all(perturbed_span(orb, jd) for jd in jds)
+    model_name = "perturbed model" if perturbed else "two-body model"
     near_now = min(dist(heliocentric(orb, jd), earth(jd)) for jd in jds)
     target = max(jds) if max(jds) > orb["epoch_jd"] else min(jds)
     approach = _closest_earth_approach(orb, orb["epoch_jd"], target)
     closest = None
-    if near_now < 0.05:
-        hard.append(f"{near_now:.4f} AU from Earth at this time; the two-body model ignores Earth's gravity")
-    elif near_now < 0.2:
-        soft.append(f"{near_now:.2f} AU from Earth at this time; Earth's gravity is not modelled")
+    if near_now < 0.01:
+        hard.append(f"{near_now:.4f} AU from Earth at this time, deep in an encounter where Earth's gravity "
+                    "magnifies any error in the orbit and the Moon's pull is not modelled separately")
+    elif near_now < 0.05:
+        soft.append(f"{near_now:.3f} AU from Earth at this time; Earth's gravity magnifies any error in the orbit")
     if approach and approach[0] < 0.05 and approach[0] < near_now - 1e-6:
         closest = {"distance_au": round(approach[0], 6), "utc": _utc_iso(approach[1])}
         (hard if approach[0] < 0.01 else soft).append(
-            f"the two-body path passes within {approach[0]:.4f} AU of Earth around {closest['utc'][:10]}, "
-            "between the orbit epoch and this time; a real encounter that close changes the orbit")
+            f"the predicted path passes within {approach[0]:.4f} AU of Earth around {closest['utc'][:10]}, "
+            "between the orbit epoch and this time; an encounter that close magnifies any error in the "
+            "orbit, and the Moon's pull is not modelled separately")
+    if orb.get("kind") == "comet" and years_epoch > 3:
+        soft.append(f"a comet {years_epoch:.0f} years from its orbit epoch; outgassing forces are not modelled")
 
     # 2. Orbit-fit uncertainty, grown over the time since the object was last observed.
     sigma, sigma_source = _orbit_uncertainty(orb, jds)
@@ -459,12 +484,12 @@ def reliability(orb, times):
         since = f", {gap:.1f} years after the last observation" if gap and gap >= 1 else ""
         (hard if three > 3600 else soft).append(f"estimated 3-sigma orbit uncertainty {_size(three)}{since}")
 
-    # 3. The two-body model's own error, which grows with time from the orbit epoch.
+    # 3. The model's own error, which grows with time from the orbit epoch.
     model = model_error_estimate(orb, jds)
     if model > 60:
         (hard if model > 3600 else soft).append(
-            f"two-body model error about {_size(model)} at {years_epoch:.1f} years from the orbit epoch "
-            "(the planets' pull is not modelled)")
+            f"{model_name} error about {_size(model)} at {years_epoch:.1f} years from the orbit epoch"
+            + ("" if perturbed else " (beyond 100 years the planets' pull is not modelled)"))
     # Without an orbit uncertainty the model error is only a lower bound, so no total is given.
     total = None if three is None else min(hypot(three, model), MAX_ARCSEC)
     floor = model if total is None else total
@@ -492,7 +517,7 @@ def reliability(orb, times):
     elif level == "unknown":
         adds = f"about {_size(model)}" if model >= 1 else "under 1 arcsecond"
         warning = ("There is no uncertainty information for this orbit (" + "; ".join(reasons) + "), so its "
-                   f"position error cannot be estimated. The two-body model alone adds {adds}; "
+                   f"position error cannot be estimated. The {model_name} alone adds {adds}; "
                    "the error from the elements themselves is unknown and may be far larger. Confirm with "
                    "JPL Horizons.")
     elif level == "weak":
@@ -546,6 +571,13 @@ def observability(ra, dec, obs):
     return out
 
 
+def model_description(orb, jd):
+    if perturbed_span(orb, jd):
+        return ("Integrated from the orbit epoch under the Sun (with general relativity) and the planets "
+                "Mercury to Neptune, with light time")
+    return "Two-body heliocentric with light time (more than 100 years from the orbit epoch)"
+
+
 def _rate(orb, t, code):
     a = position(orb, observer(t - timedelta(minutes=30), code))
     b = position(orb, observer(t + timedelta(minutes=30), code))
@@ -556,7 +588,9 @@ def _rate(orb, t, code):
 def predict_orbit(orbit: str | dict, utc: str, observatory: str = "500", solution: str = "auto") -> dict:
     """Predict where any orbit appears at a UTC time. orbit is a catalog designation or JSON
     elements, as an object or as text (heliocentric J2000 ecliptic: epoch_jd, a_au or q_au,
-    e < 1, i_deg, node_deg, peri_deg, ma_deg or tp_jd). observatory is X05, W84 or 500 (geocenter). Two-body with light time.
+    e < 1, i_deg, node_deg, peri_deg, ma_deg or tp_jd). observatory is X05, W84 or 500 (geocenter).
+    The orbit is integrated from its epoch under the Sun and the planets, with light time (two-body
+    more than 100 years from the epoch).
     For a designation, solution is auto (the JPL orbit, or the MPC solution when its epoch is at
     least a year closer to utc), primary or mpc. utc takes a full UTC time or a bare date (read as
     00:00 UTC). Observatory codes ignore case. The result's reliability says how far to trust it
@@ -576,7 +610,7 @@ def predict_orbit(orbit: str | dict, utc: str, observatory: str = "500", solutio
            "observatory": code, "ra_deg": ra, "dec_deg": dec, "delta_au": dist, "r_au": r,
            "motion": {"east_arcsec_h": east, "north_arcsec_h": north},
            "reliability": rel, "observability": observability(ra, dec, obs),
-           "model": "Two-body heliocentric with light time" + ("" if code in SITES else ", geocentric")}
+           "model": model_description(orb, obs[0]) + ("" if code in SITES else ", geocentric")}
     if orb.get("ignored_keys"):
         out["input_note"] = (f"Ignored keys: {', '.join(orb['ignored_keys'])}. The elements read are "
                              f"{', '.join(sorted(ORBIT_KEYS))}; a frame or center key is only checked "
@@ -855,7 +889,8 @@ def itf_path_search(orbit: str | dict, start: str, end: str, radius_arcsec: floa
             "candidate_tracklets": len(groups),
             "lead_count": len(leads), "motion_inconsistent_excluded": 0 if include_inconsistent else inconsistent,
             "leads": leads[:limit],
-            "message": ("Two-body prediction. motion_consistent means only that a tracklet's measured rate "
+            "message": ("Positions from the perturbed model (two-body beyond 100 years from the epoch). "
+                        "motion_consistent means only that a tracklet's measured rate "
                         "matches the predicted rate; its position can still sit far from the prediction "
                         "(compare separation_arcsec with search_radius_arcsec). A lead is not an official "
                         "linkage; check it with a full orbit fit.")}

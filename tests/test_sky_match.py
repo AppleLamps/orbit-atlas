@@ -5,19 +5,31 @@ import unittest
 
 from orbit_atlas import ephemeris as eph
 from orbit_atlas import sky_match as sky
+from orbit_atlas.orbit_tools import parse_orbit
 
 UTC = "2026-06-01T03:00:00Z"
 
 
 class SkyMatchTests(unittest.TestCase):
-    def test_topocentric_predictions(self):
+    def test_two_body_screen_matches_an_independent_calculation(self):
         # Independent Cartesian two-body integration, ERFA epv00 and c2t06a.
+        orb = parse_orbit("486958", solution="primary")
         for code, ra, dec in [
             ("X05", 298.3647480121, -19.1402808003),
             ("W84", 298.3647480605, -19.1402808511),
         ]:
             with self.subTest(code=code):
-                result = sky.sky_match(ra, dec, UTC, code, 0.00005)
+                predicted = eph.kepler_position(orb, eph.observer(sky._time(UTC), code))
+                self.assertLess(math.hypot(*sky._offset((ra, dec), predicted[:2])), 0.00005)
+
+    def test_topocentric_predictions(self):
+        # JPL Horizons astrometric positions (JPL#3 orbit), fetched 2026-12-16.
+        for code, ra, dec in [
+            ("X05", 298.364745823, -19.140281134),
+            ("W84", 298.364745872, -19.140281185),
+        ]:
+            with self.subTest(code=code):
+                result = sky.sky_match(ra, dec, UTC, code, 0.05)
                 self.assertEqual(result["scanned"], 8483)
                 self.assertEqual(result["skipped"], 0)
                 self.assertEqual(result["snapshot_utc"], "2026-12-13")
@@ -30,11 +42,14 @@ class SkyMatchTests(unittest.TestCase):
                 self.assertAlmostEqual(hit["motion"]["north_arcsec_h"], -0.30, delta=0.02)
 
     def test_old_epoch_and_missing_mean_anomaly(self):
-        hit, = sky.sky_match(339.781124, -8.633096, UTC, "W84", 1)["matches"]
+        # Horizons positions. Two-body put 2002 PD153 (epoch 2002) 213 arcsec from this one
+        # and Pluto (epoch 2016) 124 arcsec from its system barycenter.
+        hit, = sky.sky_match(339.837378719, -8.613052008, UTC, "W84", 1)["matches"]
         self.assertEqual(hit["designation"], "2002 PD153")
         self.assertEqual(hit["arc_days"], 2)
         self.assertTrue(hit["short_arc"])
-        hit, = sky.sky_match(308.386596704, -23.039411332, UTC, "X05", 0.001)["matches"]
+        self.assertLess(hit["separation_arcsec"], 0.05)
+        hit, = sky.sky_match(308.423607933, -23.034586979, UTC, "X05", 0.05)["matches"]
         self.assertEqual(hit["name"], "Pluto")
         self.assertEqual(hit["epoch_jd"], 2457588.5)
 
