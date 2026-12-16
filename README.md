@@ -232,7 +232,7 @@ orbit-atlas/
 
 ## Data coverage and limits
 
-- **Sources.** JPL SBDB supplies the primary orbits and physical parameters, including all comet records. The MPC extended file supplies primary and secondary designations and a second set of elements. JPL Horizons supplies one epoch of elements for the eight planets and an alternate Pluto orbit, and the JPL satellite tables supply mean elements for the moons of the planets and Pluto. The Sun is the reference body.
+- **Sources.** JPL SBDB supplies the primary orbits and physical parameters, including all comet records. The MPC extended file supplies primary and secondary designations and a second set of elements. JPL Horizons supplies one epoch of elements for the eight planets and an alternate Pluto orbit, plus the DE441 outer-planet positions in `data/planets.bin`, and the JPL satellite tables supply mean elements for the moons of the planets and Pluto. The Sun is the reference body.
 - **Identity.** Records are joined by official identifiers only. A secondary designation that conflicts with another object's primary is excluded and logged in the `conflicts` table. Shared display names stay searchable under each object. Pluto has NAIF ID 999 and minor-planet number 134340. The nine dual-status asteroid and comet aliases come from the MPC list.
 - **Outside the database.** The full MPC historical comet archive, satellites of minor planets other than Pluto, and individual observations of cataloged objects. Unlinked observations are available through the optional ITF index.
 - **Snapshot.** Orbits and coverage reflect the download date and are never updated automatically. A missing match does not establish a discovery. For current orbits and precise positions, use JPL Horizons with the correct observing site and time.
@@ -258,6 +258,8 @@ gh release create v1.1.0 release-assets/* --title "v1.1.0: <snapshot date>"
 ```
 
 Each snapshot stays available under its own release tag, so earlier results remain reproducible.
+
+The ephemeris files are separate from the catalog and rarely need rebuilding. `python pipeline/build_planets.py` refetches `data/planets.bin` from Horizons with the standard library alone; `pipeline/build_earth.py` regenerates `data/earth.bin` with pyerfa. Commit either file after a rebuild, then run the tests.
 
 ## Development
 
