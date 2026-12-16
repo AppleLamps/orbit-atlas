@@ -1,14 +1,14 @@
 {
-  "objects": 1603717,
-  "aliases": 3024961,
-  "mpc_orbits": 1599111,
+  "objects": 1605083,
+  "aliases": 3026333,
+  "mpc_orbits": 1600469,
   "other_orbits": 470,
   "conflicts": 5,
   "by_kind": {
-    "comet": 4093,
+    "comet": 4095,
     "dwarf planet": 5,
     "interstellar": 3,
-    "minor planet": 1599147,
+    "minor planet": 1600511,
     "moon": 460,
     "planet": 8,
     "star": 1
@@ -16,16 +16,16 @@
   "by_source": {
     "Horizons": 9,
     "JPL satellites": 460,
-    "SBDB": 1603248
+    "SBDB": 1604614
   },
-  "matched": 1599111,
-  "sbdb_rows": 1603248,
-  "possible_duplicate_pairs": 173,
+  "matched": 1600469,
+  "sbdb_rows": 1604614,
+  "possible_duplicate_pairs": 176,
   "possible_duplicates_by_evidence": {
     "curated": 1,
     "mpc_extended_link": 5,
-    "position A": 29,
-    "position B": 139
+    "position A": 30,
+    "position B": 141
   },
   "orbit_flags": 2
 }

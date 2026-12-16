@@ -30,9 +30,9 @@ class SkyMatchTests(unittest.TestCase):
         ]:
             with self.subTest(code=code):
                 result = sky.sky_match(ra, dec, UTC, code, 0.05)
-                self.assertEqual(result["scanned"], 8483)
+                self.assertEqual(result["scanned"], 8497)
                 self.assertEqual(result["skipped"], 0)
-                self.assertEqual(result["snapshot_utc"], "2026-12-13")
+                self.assertEqual(result["snapshot_utc"], "2026-12-16")
                 self.assertIsNone(result["observed_motion"])
                 hit, = result["matches"]
                 self.assertEqual(hit["name"], "Arrokoth")

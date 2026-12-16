@@ -70,7 +70,7 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(info["fields"], fields)
         self.assertGreater(info["snapshot"]["objects"], 1_000_000)
         self.assertIn("min_", info["filters"])
-        self.assertEqual(info["snapshot_date"], "2026-12-13")
+        self.assertEqual(info["snapshot_date"], "2026-12-16")
         self.assertIn("reliability", info["orbit_tools"])
         self.assertIn(info["itf"]["status"], ("installed", "not_installed", "unavailable"))
         self.assertEqual(set(info["tools"]), {"get_object", "search_catalog", "predict_orbit", "sky_match",
@@ -83,7 +83,7 @@ class McpServerTests(unittest.TestCase):
         io = call("get_object", {"identifier": "Io"})
         self.assertEqual(io["matches"], 2)
         self.assertIn("2 different objects", io["note"])
-        self.assertEqual(io["snapshot_date"], "2026-12-13")
+        self.assertEqual(io["snapshot_date"], "2026-12-16")
         self.assertNotIn("note", call("get_object", {"identifier": "Arrokoth"}))
         with self.assertRaises(Exception):
             call("get_object", {"identifier": "   "})
@@ -105,7 +105,7 @@ class McpServerTests(unittest.TestCase):
 
     def test_search_catalog_notes(self):
         ranked = call("search_catalog", {"filters": {"class": "TNO", "gt_q_au": 50}, "order": "-q_au", "limit": 10})
-        self.assertEqual(ranked["snapshot_date"], "2026-12-13")
+        self.assertEqual(ranked["snapshot_date"], "2026-12-16")
         self.assertEqual(ranked["total_matching"], 45)  # a count needs one call
         self.assertTrue(any("placeholders" in n for n in ranked["notes"]))
         self.assertIn("unconstrained", [r["orbit_quality"] for r in ranked["rows"]])
@@ -113,7 +113,7 @@ class McpServerTests(unittest.TestCase):
                                        "order": "-q_au", "limit": 10})
         self.assertNotIn("unconstrained", [r["orbit_quality"] for r in real["rows"]])
         sizes = call("search_catalog", {"filters": {"class": "TNO"}, "order": "-diameter_km", "limit": 5})
-        self.assertTrue(any("diameter_km is known for 13 of the 8,483" in n for n in sizes["notes"]))
+        self.assertTrue(any("diameter_km is known for 13 of the 8,497" in n for n in sizes["notes"]))
         clash = call("search_catalog", {"filters": {"class": "TNO", "gt_q_au": 50, "lt_q_au": 40}})
         self.assertTrue(any("cannot both hold" in n for n in clash["notes"]))
         capped = call("search_catalog", {"filters": {"class": "TNO"}, "limit": 150})
