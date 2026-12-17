@@ -10,7 +10,7 @@ try:
 except ImportError:  # mcp is missing, or is the incompatible 2.x series
     ai_server = None
 
-from orbit_atlas import orbit_tools, sky_match
+from orbit_atlas import orbit_fit, orbit_tools, sky_match
 from orbit_atlas.atlas import fields
 
 
@@ -27,7 +27,7 @@ class McpServerTests(unittest.TestCase):
     def test_tool_list_and_schemas(self):
         tools = {t.name: t for t in asyncio.run(ai_server.mcp.list_tools())}
         self.assertEqual(set(tools), {"describe_catalog", "get_object", "search_catalog",
-                                      "sky_match", "predict_orbit", "itf_path_search"})
+                                      "sky_match", "predict_orbit", "itf_path_search", "fit_orbit"})
         for tool in tools.values():
             with self.subTest(tool=tool.name):
                 self.assertTrue(tool.description and len(tool.description) > 40)
@@ -35,12 +35,13 @@ class McpServerTests(unittest.TestCase):
                          {"ra_deg", "dec_deg", "utc", "observatory", "radius_arcsec"})
         self.assertEqual(set(tools["itf_path_search"].inputSchema["required"]), {"orbit", "start", "end"})
         self.assertEqual(tools["get_object"].inputSchema["required"], ["identifier"])
+        self.assertEqual(set(tools["fit_orbit"].inputSchema["required"]), {"orbit", "observations"})
 
     def test_agents_see_how_to_choose_and_call_each_tool(self):
         # An agent connected over MCP sees only the instructions and the tool list.
         text = ai_server.mcp.instructions
         for name in ("describe_catalog", "get_object", "search_catalog", "predict_orbit", "sky_match",
-                     "itf_path_search", "snapshot_date", "TNOs only", "control_paths"):
+                     "itf_path_search", "fit_orbit", "snapshot_date", "TNOs only", "control_paths"):
             self.assertIn(name, text)
         for tool in asyncio.run(ai_server.mcp.list_tools()):
             for arg, schema in tool.inputSchema.get("properties", {}).items():
@@ -51,7 +52,8 @@ class McpServerTests(unittest.TestCase):
         # The MCP tools wrap the package functions to describe each argument; they must not drift.
         for wrapper, real in ((ai_server.predict_orbit, orbit_tools.predict_orbit),
                               (ai_server.sky_match, sky_match.sky_match),
-                              (ai_server.itf_path_search, orbit_tools.itf_path_search)):
+                              (ai_server.itf_path_search, orbit_tools.itf_path_search),
+                              (ai_server.fit_orbit, orbit_fit.fit_orbit)):
             with self.subTest(tool=real.__name__):
                 mine, theirs = inspect.signature(wrapper).parameters, inspect.signature(real).parameters
                 self.assertEqual(list(mine), list(theirs))
@@ -74,7 +76,7 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("reliability", info["orbit_tools"])
         self.assertIn(info["itf"]["status"], ("installed", "not_installed", "unavailable"))
         self.assertEqual(set(info["tools"]), {"get_object", "search_catalog", "predict_orbit", "sky_match",
-                                              "itf_path_search"})
+                                              "itf_path_search", "fit_orbit"})
 
     def test_get_object_explains_empty_and_ambiguous_results(self):
         none = call("get_object", {"identifier": "Xyzzyplonk"})
@@ -130,6 +132,15 @@ class McpServerTests(unittest.TestCase):
         hit = call("sky_match", {"ra_deg": 298.3647480121, "dec_deg": -19.1402808003,
                                  "utc": "2026-06-01T03:00:00Z", "observatory": "X05", "radius_arcsec": 1})
         self.assertEqual(hit["matches"][0]["name"], "Arrokoth")
+        # Two nights of Arrokoth from Rubin, as MPC 80-column lines made from the catalog orbit.
+        lines = []
+        for utc in ("2026-06-01T03:00:00Z", "2026-06-01T04:00:00Z", "2026-06-20T03:00:00Z", "2026-06-20T04:00:00Z"):
+            p = orbit_tools.predict_orbit("Arrokoth", utc, "X05")
+            lines.append(orbit_fit.mpc80_line(p["ra_deg"], p["dec_deg"], utc, "X05"))
+        fit = call("fit_orbit", {"orbit": "Arrokoth", "observations": lines, "sigma_arcsec": 0.2})
+        self.assertEqual(fit["verdict"], "fits")
+        self.assertLess(fit["rms_arcsec"], 0.05)
+        self.assertEqual(len(fit["observations"]), 4)
 
     def test_bad_input_is_a_tool_error(self):
         with self.assertRaises(Exception) as caught:

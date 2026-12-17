@@ -7,7 +7,8 @@ along an orbit's predicted path. Standard library only.
 
 An orbit is a catalog designation or name, or JSON elements: heliocentric J2000 ecliptic
 epoch_jd, a_au (or q_au), e (below 1), i_deg, node_deg, peri_deg, and ma_deg (or tp_jd).
-Optional keys: label, and arc as [first_utc_date, last_utc_date] for the radius growth model.
+Optional keys: label, arc as [first_utc_date, last_utc_date] for the radius growth model, and
+covariance (a fit_orbit result's 6x6 state covariance), which sets the position uncertainty.
 Predictions integrate the orbit under the Sun and the planets, with light time, up to 100 years
 from the orbit epoch, and are two-body beyond (orbit_atlas/ephemeris.py). Leads from the ITF are
 never official linkages.
@@ -58,7 +59,8 @@ def _date(value):
 
 
 SUN_RADIUS_AU = 0.00465
-ORBIT_KEYS = {"epoch_jd", "a_au", "q_au", "e", "i_deg", "node_deg", "peri_deg", "ma_deg", "tp_jd", "label", "arc"}
+ORBIT_KEYS = {"epoch_jd", "a_au", "q_au", "e", "i_deg", "node_deg", "peri_deg", "ma_deg", "tp_jd", "label", "arc",
+              "covariance"}
 FRAME_KEYS = {"frame", "center", "centre", "origin", "reference_frame", "ref_frame", "coordinate_frame",
               "coordinates", "plane", "system"}
 WRONG_FRAME = re.compile(r"bary|ssb|geo|topo|equat|icrf|of.?date|earth|planet", re.I)
@@ -150,7 +152,33 @@ def parse_orbit(orbit, solution="primary", near_jd=None):
         out["first_obs"], out["last_obs"] = sorted((_date(arc[0]), _date(arc[1])))
     else:
         out["first_obs"] = out["last_obs"] = None
+    if orbit.get("covariance") is not None:
+        out["covariance"] = _covariance_matrix(orbit["covariance"])
+        arc_days = None
+        if out["first_obs"]:
+            arc_days = (datetime.fromisoformat(out["last_obs"]) - datetime.fromisoformat(out["first_obs"])).days
+        # A fitted orbit's uncertainty comes from its covariance, not from catalog quality codes.
+        out["quality"] = {"condition_code": None, "arc_days": arc_days, "n_obs": None, "n_oppositions": None,
+                          "q_au": a * (1 - e), "sigma_a_au": None, "sigma_q_au": None, "neo": None,
+                          "covariance": True}
     return out
+
+
+def _covariance_matrix(value):
+    """The 6 x 6 state covariance of a fitted orbit (see orbit_fit.COVARIANCE_BASIS)."""
+    matrix = value.get("matrix") if isinstance(value, dict) else value
+    try:
+        matrix = [[float(x) for x in row] for row in matrix]
+    except (TypeError, ValueError):
+        matrix = None
+    if (not matrix or len(matrix) != 6 or any(len(row) != 6 for row in matrix)
+            or not all(isfinite(x) for row in matrix for x in row)
+            or any(matrix[i][i] < 0 for i in range(6))
+            or any(abs(matrix[i][j] - matrix[j][i]) > 1e-9 * (abs(matrix[i][j]) + abs(matrix[j][i]) + 1e-300)
+                   for i in range(6) for j in range(i))):
+        raise ValueError("covariance must be the symmetric 6 x 6 state covariance that fit_orbit returns "
+                         "(heliocentric J2000 equatorial x, y, z in au and vx, vy, vz in au/day).")
+    return matrix
 
 
 def _catalog_orbit(label, solution="primary", near_jd=None):
@@ -292,7 +320,7 @@ def _intrinsic(orb):
         return "unknown", ["supplied orbit with no uncertainty information"], soft
     code = str(q["condition_code"]) if q.get("condition_code") is not None else None
     u = int(code) if code and code.isdigit() else None
-    if code is None and q.get("sigma_q_au") is None and q.get("sigma_a_au") is None:
+    if code is None and q.get("sigma_q_au") is None and q.get("sigma_a_au") is None and not q.get("covariance"):
         hard.append("the catalog gives no condition code or uncertainty for this orbit")
         level = "unknown"
     else:
@@ -368,7 +396,10 @@ def uncertainty_estimate(orb, jds):
 
 
 def _orbit_uncertainty(orb, jds):
-    """(1-sigma arcsec or None, source) where source is sigma_a_au, condition_code or None."""
+    """(1-sigma arcsec or None, source) where source is covariance, sigma_a_au, condition_code or None."""
+    if orb.get("covariance") is not None:
+        from orbit_atlas.orbit_fit import sky_sigma
+        return max(sky_sigma(orb, jd) for jd in jds), "covariance"
     q = orb.get("quality") or {}
     sigma_a = q.get("sigma_a_au")
     code = str(q["condition_code"]) if q.get("condition_code") is not None else ""
@@ -931,7 +962,8 @@ def _path_summary(leads, include_inconsistent, inconsistent, control):
     if crowded:
         text += (f" Several motion-consistent leads share a night ({', '.join(crowded)}): they are "
                  "alternatives, and at most one per night can be the object.")
-    return text + (" Leads are unconfirmed until an orbit fit includes them." if leads else "")
+    return text + (" Leads are unconfirmed until an orbit fit includes them: test one with fit_orbit "
+                   "(the orbit plus the lead's tracklet)." if leads else "")
 
 
 def itf_path_search(orbit: str | dict, start: str, end: str, radius_arcsec: float = 30,
@@ -1075,7 +1107,8 @@ def itf_path_search(orbit: str | dict, start: str, end: str, radius_arcsec: floa
                        "motion_consistent means only that a tracklet's measured rate "
                        "matches the predicted rate; its position can still sit far from the prediction "
                        "(compare separation_arcsec with search_radius_arcsec). A lead is not an official "
-                       "linkage; check it with a full orbit fit.")}
+                       "linkage; test it with fit_orbit, which fits the orbit to the lead's tracklet "
+                       "and says whether it fits.")}
     out["summary"] = _path_summary(leads, include_inconsistent, found["inconsistent"], control)
     if control is not None:
         control["message"] = (

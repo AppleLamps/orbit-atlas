@@ -22,6 +22,7 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
 from orbit_atlas import itf_index
+from orbit_atlas import orbit_fit as orbit_fit_module
 from orbit_atlas import orbit_tools
 from orbit_atlas import sky_match as sky
 from orbit_atlas.atlas import (coverage, lookup, search, fields, snapshot_date, text_values, DATA,
@@ -50,6 +51,9 @@ main-belt asteroid or comet never matches there.
 - Was an object, or a candidate orbit, observed on other nights in unlinked survey data \
 (precovery, recovery, linking a short arc) -> itf_path_search, with control_paths=8 to measure \
 how many leads chance alone gives.
+- Does a lead, a tracklet or a set of MPC 80-column observations belong to an object or orbit; \
+what orbit do they give together -> fit_orbit. Its verdict is fits or does not fit, with \
+residuals per observation, and its fitted orbit (with covariance) can go back into the other tools.
 Questions the tools cannot answer: live or current orbits, sky searches over all object classes \
 at once, positions seen from spacecraft or roving observers (only ground-based MPC observatory \
 codes and the geocenter, 500, are accepted), and official identifications. Say so and suggest JPL \
@@ -65,7 +69,8 @@ position_error_arcsec_estimate. Pass on any warning. Quote positions no more pre
 that estimate, and never give an unconstrained or unknown position as where the object is.
 - A missing match is never evidence of a discovery, and an ITF lead or Sky Match candidate is \
 never an official identification. Report a lead with separation_arcsec, search_radius_arcsec and, \
-when measured, chance_leads_as_close.
+when measured, chance_leads_as_close; test it with fit_orbit before calling it likely, and report \
+the verdict, rms_arcsec and any rejected observations.
 - Read every notes, note and message field before answering: they flag placeholder orbits, \
 sparse fields, partial coverage and ambiguous names.
 The full guide is the orbit-atlas://guide resource when your client reads resources."""
@@ -77,7 +82,9 @@ Orbit = Annotated[str | dict, Field(description=(
     "A catalog object: name, designation or id:N (resolve ambiguous names with get_object "
     "first). Or an orbit as JSON heliocentric J2000 ecliptic elements, as an object or as text: "
     "epoch_jd (TDB), a_au or q_au, e (< 1), i_deg, node_deg, peri_deg, and ma_deg or tp_jd; "
-    "optional label, and arc as [first_utc_date, last_utc_date] of the observations."))]
+    "optional label, arc as [first_utc_date, last_utc_date] of the observations, and covariance "
+    "(the 6x6 state covariance a fit_orbit result carries). The orbit field of a fit_orbit result "
+    "can be passed as it is."))]
 Utc = Annotated[str, Field(description=(
     "UTC time, ISO 8601 ending in Z, such as 2026-06-01T03:00:00Z. A bare date YYYY-MM-DD "
     "means 00:00 UTC. Years 1972 to 2099."))]
@@ -121,10 +128,11 @@ def describe_catalog() -> dict:
             "predict_orbit": "Sky position (RA/Dec J2000), distance and motion of one object or supplied orbit at a UTC time, from any ground-based MPC observatory code or the geocenter (500), with a reliability rating.",
             "sky_match": "Which cataloged TNOs lie near a measured position from any ground-based MPC observatory; TNOs only. Also checks the ITF near the exposure.",
             "itf_path_search": "Unlinked ITF tracklets along an object's or orbit's predicted path between two dates; control_paths measures the chance-lead rate.",
+            "fit_orbit": "Fits an object's or orbit's elements to MPC 80-column observations and ITF tracklets (such as itf_path_search leads): verdict fits or does not fit, RMS, residuals per observation, rejected outliers, and a fitted orbit with covariance.",
         },
         "fields": fields,
         "sky_match": "Offline primary and MPC TNO predictions, topocentric for the exposure's observatory (two-body screen, then the Sun-and-planets model for candidates), and local ITF matching. Use J2000 degrees, UTC midpoints and a radius in arcseconds.",
-        "orbit_tools": "predict_orbit gives the position of any orbit (catalog designation or JSON heliocentric elements) at a UTC time from any ground-based MPC observatory code or the geocenter (500). For a designation it uses the JPL orbit, or the MPC solution when that epoch is at least a year closer to the time (solution='primary' or 'mpc' forces one); orbit.solution_note says when it switched. Its observability block gives the solar elongation and says when an object is too close to the Sun to observe. itf_path_search searches the local MPC Isolated Tracklet File along that orbit's path between two dates, with a radius that can grow outside the observed arc, and tests each tracklet's motion; with control_paths (8 is a good start) it also searches shifted copies of the path and reports chance_control.expected_chance_leads and each lead's chance_leads_as_close, the number of equally close chance leads per path (near or above 1 means a coincidence explains the lead as easily). sky_match accepts the same orbit input and reports it as supplied_orbit. Leads are not official linkages. Every prediction carries reliability: level (good, weak, unconstrained or unknown) and position_error_arcsec_estimate, which combines the orbit-fit uncertainty since the last observation with the model's own error. Positions integrate the orbit under the Sun and planets up to 100 years from the epoch (hundredths of an arcsec for most objects, arcseconds for comets and near-Earth objects years out) and fall back to two-body beyond that; the model field names the model used. good means an estimated error under 60 arcsec; unknown means there is no uncertainty for that orbit (a supplied orbit, or a catalog orbit without one), and position_error_arcsec_estimate is then null with model_error_arcsec_estimate as a lower bound. When a warning is present, pass it on, and never report an unconstrained position as a location. Sky Match rows carry the same reliability for the solution they were predicted from.",
+        "orbit_tools": "predict_orbit gives the position of any orbit (catalog designation or JSON heliocentric elements) at a UTC time from any ground-based MPC observatory code or the geocenter (500). For a designation it uses the JPL orbit, or the MPC solution when that epoch is at least a year closer to the time (solution='primary' or 'mpc' forces one); orbit.solution_note says when it switched. Its observability block gives the solar elongation and says when an object is too close to the Sun to observe. itf_path_search searches the local MPC Isolated Tracklet File along that orbit's path between two dates, with a radius that can grow outside the observed arc, and tests each tracklet's motion; with control_paths (8 is a good start) it also searches shifted copies of the path and reports chance_control.expected_chance_leads and each lead's chance_leads_as_close, the number of equally close chance leads per path (near or above 1 means a coincidence explains the lead as easily). sky_match accepts the same orbit input and reports it as supplied_orbit. Leads are not official linkages. Every prediction carries reliability: level (good, weak, unconstrained or unknown) and position_error_arcsec_estimate, which combines the orbit-fit uncertainty since the last observation with the model's own error. Positions integrate the orbit under the Sun and planets up to 100 years from the epoch (hundredths of an arcsec for most objects, arcseconds for comets and near-Earth objects years out) and fall back to two-body beyond that; the model field names the model used. good means an estimated error under 60 arcsec; unknown means there is no uncertainty for that orbit (a supplied orbit without a covariance, or a catalog orbit without one), and position_error_arcsec_estimate is then null with model_error_arcsec_estimate as a lower bound. An orbit from fit_orbit carries its covariance, and its estimate comes from that (uncertainty_source covariance). fit_orbit tests leads: it fits the orbit to the lead's tracklet (or MPC 80-column lines) and says fits or does not fit. When a warning is present, pass it on, and never report an unconstrained position as a location. Sky Match rows carry the same reliability for the solution they were predicted from.",
         "duplicates": "get_object and sky_match results may list possible_duplicates: other records that may be the same body because JPL and MPC have not linked them yet. Evidence 'position' means a short-arc object lies within 60 arcsec (heliocentric) of the other orbit at its observation midpoint; tier A is under 10 arcsec. 'mpc_extended_link' and 'curated' come from MPC. These are candidates, not official identifications. snapshot.possible_duplicate_pairs counts pairs; possible_duplicates_by_evidence counts evidence rows, and a pair can carry two kinds of evidence, so those can sum to more than the pair count. orbit_flags lists MPC solutions that Sky Match ignores.",
         "units": "au, degrees, days, km. JD TDB for epochs. Moon elements are planet-centered. See additional_orbits for frame.",
         "times": "Give times in UTC, ending in Z (2026-06-01T03:00:00Z). A time without a zone is read as UTC; convert any other offset first.",
@@ -343,9 +351,44 @@ def itf_path_search(
     1: a coincidence explains it as easily). summary states the outcome in one sentence. status
     not_installed means the ITF index is missing; outside_coverage means nothing was searched.
     Report the ITF snapshot date, radius model, each lead's separation_arcsec against
-    search_radius_arcsec, and that leads are unconfirmed until an orbit fit includes them."""
+    search_radius_arcsec, and that leads are unconfirmed until an orbit fit includes them: pass
+    the orbit and a lead (or its tracklet id) to fit_orbit to test it."""
     return orbit_tools.itf_path_search(orbit, start, end, radius_arcsec, growth_arcsec_per_day,
                                        max_radius_arcsec, limit, include_inconsistent, control_paths)
+
+
+@mcp.tool()
+def fit_orbit(
+    orbit: Orbit,
+    observations: Annotated[str | list[str | dict], Field(description=(
+        "What to fit, as a list (or newline-separated text) mixing: MPC 80-column observation lines "
+        "(optical, from ground-based observatories); ITF tracklet ids such as t830011, or "
+        "STATION:id such as T09:t830011 when an id is used by several stations; and lead objects "
+        "exactly as itf_path_search returns them. Tracklet ids need the local ITF index."))],
+    sigma_arcsec: Annotated[float, Field(description=(
+        "Astrometric uncertainty per coordinate given to every observation, arcsec (0.001 to 60). "
+        "0.5 suits most survey astrometry; 0.1 to 0.2 suits Rubin, Subaru or Gaia-calibrated data."))] = 0.5,
+    anchor: Annotated[bool, Field(description=(
+        "True (default): a catalog object keeps what its catalog orbit already knows, through "
+        "pseudo-observations across its observed arc weighted by its uncertainty; an orbit from "
+        "fit_orbit is held by its covariance. False: fit the observations alone, starting from the orbit."))] = True,
+) -> dict:
+    """Does a set of observations belong to an object or orbit? Fits the six orbital elements to
+    the observations by differential correction (each observation predicted from its own
+    station with the Sun-and-planets model, weighted least squares, iterated to convergence) and
+    rejects observations beyond 3 sigma for the whole set. Use it to test itf_path_search leads:
+    pass the object and the lead or its tracklet id; with alternatives on one night, pass them
+    together and see which is rejected.
+    verdict is fits or does not fit and summary says why in one sentence. rms_arcsec is the
+    residual RMS per coordinate; observations lists residual_ra_arcsec and residual_dec_arcsec
+    for each, and rejected the outliers. chi_square gives the probability of residuals this large
+    by chance. orbit is the fitted orbit with its covariance (null when the best fit is unbound):
+    pass it to predict_orbit, itf_path_search, sky_match or fit_orbit, whose reliability then
+    comes from that covariance. element_sigmas gives 1-sigma element uncertainties. anchor
+    reports how the catalog orbit held the fit (largest_shift_arcsec: how far it moved).
+    A fit makes a lead likelier; it is never an official linkage. Report the verdict, rms_arcsec,
+    rejected observations, the ITF snapshot date, and read notes."""
+    return orbit_fit_module.fit_orbit(orbit, observations, sigma_arcsec, anchor)
 
 
 if __name__ == "__main__":

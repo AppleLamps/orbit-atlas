@@ -394,6 +394,38 @@ def state_from_elements(orb):
     return jd, rotate(u, v), rotate(du, dv)
 
 
+def elements_from_state(jd, r, v, mu=GM_SUN):
+    """Heliocentric J2000 ecliptic elements (a_au, e, i_deg, node_deg, peri_deg, ma_deg and
+    epoch_jd) of a bound orbit from a heliocentric J2000 equatorial state (au, au/day): the
+    inverse of state_from_elements. Raises ValueError for an unbound state."""
+    c, s = cos(OBLIQUITY), sin(OBLIQUITY)
+    x, y, z = r[0], r[1] * c + r[2] * s, -r[1] * s + r[2] * c
+    vx, vy, vz = v[0], v[1] * c + v[2] * s, -v[1] * s + v[2] * c
+    radius = sqrt(x * x + y * y + z * z)
+    speed2 = vx * vx + vy * vy + vz * vz
+    energy = speed2 / 2 - mu / radius
+    if energy >= 0:
+        raise ValueError("The orbit is unbound (eccentricity 1 or more).")
+    a = -mu / (2 * energy)
+    hx, hy, hz = y * vz - z * vy, z * vx - x * vz, x * vy - y * vx
+    h = sqrt(hx * hx + hy * hy + hz * hz)
+    rv = x * vx + y * vy + z * vz
+    ex, ey, ez = (((speed2 - mu / radius) * p - rv * q) / mu for p, q in ((x, vx), (y, vy), (z, vz)))
+    e = sqrt(ex * ex + ey * ey + ez * ez)
+    inc = atan2(hypot(hx, hy), hz)
+    node = atan2(hx, -hy) if hypot(hx, hy) > 1e-15 * h else 0.0
+    px, py = cos(node), sin(node)  # toward the ascending node
+    qx, qy, qz = -cos(inc) * py, cos(inc) * px, sin(inc)  # in the plane, 90 degrees ahead
+    peri = atan2(ex * qx + ey * qy + ez * qz, ex * px + ey * py) if e > 1e-12 else 0.0
+    # True anomaly: the angle from perihelion to the body, in the orbit plane.
+    u = atan2(x * qx + y * qy + z * qz, x * px + y * py)
+    nu = u - peri
+    anomaly = atan2(sqrt(1 - e * e) * sin(nu), e + cos(nu))
+    mean = anomaly - e * sin(anomaly)
+    return {"epoch_jd": jd, "a_au": a, "e": e, "i_deg": degrees(inc), "node_deg": degrees(node) % 360,
+            "peri_deg": degrees(peri) % 360, "ma_deg": degrees(mean) % 360}
+
+
 # Dormand-Prince 5(4) coefficients.
 _DP_C = (0, 1 / 5, 3 / 10, 4 / 5, 8 / 9, 1, 1)
 _DP_A = ((), (1 / 5,), (3 / 40, 9 / 40), (44 / 45, -56 / 15, 32 / 9),
@@ -430,7 +462,17 @@ class Trajectory:
 
     def __init__(self, orb, perturbed=True):
         jd, r, v = state_from_elements(orb)
-        self.mu = (tau / orb["period_days"]) ** 2 * orb["a_au"] ** 3
+        self._start(jd, r, v, (tau / orb["period_days"]) ** 2 * orb["a_au"] ** 3, perturbed)
+
+    @classmethod
+    def from_state(cls, jd, r, v, mu=GM_SUN):
+        """A perturbed trajectory from a heliocentric J2000 equatorial state (au, au/day)."""
+        self = cls.__new__(cls)
+        self._start(jd, tuple(r), tuple(v), mu, True)
+        return self
+
+    def _start(self, jd, r, v, mu, perturbed):
+        self.mu = mu
         self.perturbed = perturbed
         self.epoch = jd
         if perturbed:
