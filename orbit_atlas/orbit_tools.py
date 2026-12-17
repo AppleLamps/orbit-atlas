@@ -25,8 +25,9 @@ import sqlite3
 from orbit_atlas import itf_index as itf
 from orbit_atlas.atlas import _has_table, connect, duplicates_for, resolve
 from orbit_atlas.ephemeris import (
-    EARTH_FIRST_JD, EARTH_LAST_JD, OBLIQUITY, SITES, earth, heliocentric, observer,
-    offset as _offset, parse_utc as _time, perturbed_span, position, trajectory, two_body_drift_au,
+    EARTH_FIRST_JD, EARTH_LAST_JD, OBLIQUITY, earth, heliocentric, is_geocentric, observatories,
+    observatory as _observatory, observer, offset as _offset, parse_utc as _time, perturbed_span,
+    position, trajectory, two_body_drift_au,
 )
 from orbit_atlas.itf_query import _cells
 
@@ -588,7 +589,9 @@ def _rate(orb, t, code):
 def predict_orbit(orbit: str | dict, utc: str, observatory: str = "500", solution: str = "auto") -> dict:
     """Predict where any orbit appears at a UTC time. orbit is a catalog designation or JSON
     elements, as an object or as text (heliocentric J2000 ecliptic: epoch_jd, a_au or q_au,
-    e < 1, i_deg, node_deg, peri_deg, ma_deg or tp_jd). observatory is X05, W84 or 500 (geocenter).
+    e < 1, i_deg, node_deg, peri_deg, ma_deg or tp_jd). observatory is any MPC observatory code
+    with a fixed place on Earth (X05, T09, F51, ...) or 500 for the geocenter; unknown codes and
+    spacecraft raise ValueError.
     The orbit is integrated from its epoch under the Sun and the planets, with light time (two-body
     more than 100 years from the epoch).
     For a designation, solution is auto (the JPL orbit, or the MPC solution when its epoch is at
@@ -597,11 +600,8 @@ def predict_orbit(orbit: str | dict, utc: str, observatory: str = "500", solutio
     and estimates the position error; pass on any warning."""
     if solution not in ("auto", "primary", "mpc"):
         raise ValueError("solution must be auto, primary or mpc.")
-    code = (observatory or "500").strip().upper()
-    if code not in SITES and code != "500":
-        raise ValueError(f"Unsupported observatory {observatory!r}. Use X05 (Vera C. Rubin Observatory), "
-                         "W84 (DECam on the Blanco telescope, Cerro Tololo) or 500 (the geocenter); "
-                         "no other sites are supported.")
+    code = ("500" if observatory is None else str(observatory)).strip().upper()
+    geocentric = is_geocentric(code)  # raises ValueError for an unknown code or a spacecraft
     t = _when(utc)  # a bare date (2026-12-14) is read as 00:00 UTC; the result echoes the time used
     orb = parse_orbit(orbit, solution, _jd_utc(t))
     obs = observer(t, code)
@@ -609,10 +609,11 @@ def predict_orbit(orbit: str | dict, utc: str, observatory: str = "500", solutio
     east, north = _rate(orb, t, code)
     rel = reliability(orb, [t])
     out = {"orbit": _summary(orb), "utc": t.isoformat().replace("+00:00", "Z"),
-           "observatory": code, "ra_deg": ra, "dec_deg": dec, "delta_au": dist, "r_au": r,
+           "observatory": code, "observatory_name": _observatory(code)[3],
+           "ra_deg": ra, "dec_deg": dec, "delta_au": dist, "r_au": r,
            "motion": {"east_arcsec_h": east, "north_arcsec_h": north},
            "reliability": rel, "observability": observability(ra, dec, obs),
-           "model": model_description(orb, obs[0]) + ("" if code in SITES else ", geocentric")}
+           "model": model_description(orb, obs[0]) + (", geocentric" if geocentric else ", topocentric")}
     if orb.get("ignored_keys"):
         out["input_note"] = (f"Ignored keys: {', '.join(orb['ignored_keys'])}. The elements read are "
                              f"{', '.join(sorted(ORBIT_KEYS))}; a frame or center key is only checked "
@@ -775,6 +776,12 @@ def _corridor(samples, radius):
     return merged
 
 
+def _fixed_station(code):
+    """Whether an MPC station code has a fixed place on Earth in the MPC list."""
+    found = observatories().get(code)
+    return found is not None and found[0] is not None
+
+
 def _scan_path(db, samples, predict, radius, include_inconsistent):
     """Tracklets within radius of a path. samples are geocentric (utc, ra, dec, delta) along it;
     predict(utc, code) gives (ra, dec, delta) from a site. Returns leads and counts."""
@@ -796,10 +803,14 @@ def _scan_path(db, samples, predict, radius, include_inconsistent):
         limit_sep = radius(jd) + EARTH_RADIUS_ARCSEC_AU / samples[k][3]
         if _angle(approx, _unit(row["ra"], row["dec"])) > limit_sep + 60 + _angle(sample_u[k - 1], sample_u[k]) * 0.05:
             continue
-        code = row["station"] if row["station"] in SITES else "500"
+        # Each tracklet is predicted from its own station. A station with no fixed place on Earth
+        # (a spacecraft or roving observer) is predicted from the geocenter, and the radius
+        # widened by the parallax of one Earth radius.
+        fixed = _fixed_station(row["station"])
+        code = row["station"] if fixed else "500"
         pra, pdec, dist = predict(when, code)
         sep = hypot(*_offset((pra, pdec), (row["ra"], row["dec"])))
-        allowed = radius(jd) + (0 if code in SITES else EARTH_RADIUS_ARCSEC_AU / dist)
+        allowed = radius(jd) + (0 if fixed else EARTH_RADIUS_ARCSEC_AU / dist)
         if sep <= allowed:
             hits.append((row, sep, allowed, when, code))
     groups = {}
@@ -840,6 +851,7 @@ def _scan_path(db, samples, predict, radius, include_inconsistent):
                       "tracklet_last_utc": itf.iso(fam[-1]["utc_us"]),
                       "separation_arcsec": sep,
                       "search_radius_arcsec": allowed, "status": status,
+                      "topocentric": code == station,
                       "predicted_rate": [pe, pn], "motion_test": test,
                       "observations": len(fam),
                       "mpc80": [x["raw"].decode("ascii", "replace") for x in fam[:24]]})
@@ -1037,6 +1049,12 @@ def itf_path_search(orbit: str | dict, start: str, end: str, radius_arcsec: floa
     if growth == 0 and (_jd_utc(t0) < arc[0] or _jd_utc(t1) > arc[1]):
         notes.append(f"growth_arcsec_per_day is 0, so the radius stays {base:g} arcsec outside the observed "
                      "arc, where the prediction's error grows. Set a growth rate to widen it there.")
+    unfixed = sorted({l["station"] for l in leads if not l["topocentric"]})
+    if unfixed:
+        notes.append(f"Leads from {', '.join(unfixed)} (no fixed place on Earth: a spacecraft or roving "
+                     "observer) were predicted from the geocenter with the radius widened by the parallax "
+                     "of one Earth radius. That does not cover a spacecraft far from Earth; check those "
+                     "leads against the observer position the MPC reports with each observation.")
     if control is not None and not control["paths"]:
         notes.append("No control path stayed clear of the real path within 60 degrees of ecliptic longitude "
                      "(the search radius is too large, or the path runs too close to the ecliptic pole), so "

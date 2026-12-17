@@ -65,8 +65,10 @@ class PredictionTests(unittest.TestCase):
         self.assertAlmostEqual(p["motion"]["east_arcsec_h"], -1.81, delta=0.02)
         g = ot.predict_orbit("486958", UTC, "500")
         self.assertLess(math.hypot(*sky._offset(ARROKOTH, (g["ra_deg"], g["dec_deg"]))), 1.0)
+        f = ot.predict_orbit("486958", UTC, "F51")  # any ground-based MPC code works
+        self.assertLess(math.hypot(*sky._offset(ARROKOTH, (f["ra_deg"], f["dec_deg"]))), 1.0)
         with self.assertRaises(ValueError):
-            ot.predict_orbit("486958", UTC, "F51")
+            ot.predict_orbit("486958", UTC, "ZZZ")
 
     def test_json_orbit_in_sky_match(self):
         row = ot.parse_orbit("486958")

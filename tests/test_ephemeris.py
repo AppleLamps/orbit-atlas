@@ -27,14 +27,15 @@ class ObserverTests(unittest.TestCase):
     def setUp(self):
         self.t = eph.parse_utc("2026-06-01T03:00:00Z")
 
-    def test_unknown_codes_give_the_geocenter(self):
+    def test_unknown_codes_raise_instead_of_giving_the_geocenter(self):
         jd, center = eph.observer(self.t, eph.GEOCENTER)
         self.assertEqual(center, eph.earth(jd))
-        self.assertEqual(eph.observer(self.t, "nonsense"), (jd, center))
+        with self.assertRaisesRegex(ValueError, "'nonsense'"):
+            eph.observer(self.t, "nonsense")
 
     def test_sites_sit_one_earth_radius_from_the_geocenter(self):
         jd, center = eph.observer(self.t)
-        for code in eph.SITES:
+        for code in ("X05", "W84", "T09", "F51", "691"):
             with self.subTest(code=code):
                 _, site = eph.observer(self.t, code)
                 self.assertAlmostEqual(math.dist(site, center) / eph.EARTH_RADIUS_AU, 1, delta=0.01)

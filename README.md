@@ -84,7 +84,7 @@ The server exposes six read-only tools:
 | `describe_catalog` | Returns coverage counts, field names, units and filter syntax. Agents should call it first. |
 | `get_object` | Resolves a name, designation, alias, `spk:` or `naif:` ID to full records, including alternate orbit solutions, aliases and possible duplicates. |
 | `search_catalog` | Filters the catalog by any numeric field, date or class (for example TNOs with perihelion beyond 50 AU), sorted and paged up to 100 rows per call. Marks each row's orbit quality and notes placeholder orbits and sparse sort fields. |
-| `sky_match` | Matches one or two telescope detections (RA, Dec, UTC, Rubin X05 or DECam W84) against every known TNO orbit, rates each match's reliability, and checks the local MPC unlinked-tracklet index when installed. |
+| `sky_match` | Matches one or two telescope detections (RA, Dec, UTC and the MPC observatory code, such as X05 for Rubin or T09 for Subaru) against every known TNO orbit, rates each match's reliability, and checks the local MPC unlinked-tracklet index when installed. |
 | `predict_orbit` | Predicts where any catalog object, or any orbit you supply as JSON elements, appears in the sky at a given time and site, and estimates the position error and rates how far to trust it (good, weak, unconstrained or unknown), including close approaches to Earth. Uses the MPC solution when its epoch is much closer to the requested time. |
 | `itf_path_search` | Searches the MPC Isolated Tracklet File along an orbit's path between two dates for unlinked observations that fit its motion, optionally with shifted control paths that measure how many leads chance alone produces. |
 
@@ -153,13 +153,13 @@ The `--filters` JSON quoting works in PowerShell 7.3+ and Unix shells. Export wr
 
 ### Sky Match
 
-Sky Match identifies which known TNO a telescope detection could be. Enter astrometric J2000 RA and Dec in decimal degrees, the UTC exposure midpoint, Rubin (X05) or DECam (W84), and a search radius in arcseconds. A second exposure adds a motion check. On the search page, **Load example** fills in two simulated Arrokoth exposures.
+Sky Match identifies which known TNO a telescope detection could be. Enter astrometric J2000 RA and Dec in decimal degrees, the UTC exposure midpoint, the telescope's MPC observatory code (X05 for Rubin, W84 for DECam, T09 for Subaru, or any other ground-based site), and a search radius in arcseconds. A second exposure adds a motion check. On the search page, **Load example** fills in two simulated Arrokoth exposures.
 
 Each TNO is propagated from both its JPL orbit and its MPC orbit, so an object can match on either solution. With two exposures, objects inside the radius at both times rank first, then by a score combining position and motion mismatch. Motion is reported in arcseconds per hour, positive east and north.
 
 The model integrates each orbit under the Sun and the eight planets (Earth and the Moon as one body), with the Sun's first-order relativistic term, using an adaptive Dormand-Prince 5(4) integrator in the solar-system barycentric frame, then applies light time and the observatory's position on the rotating Earth. Against JPL Horizons for 110 objects of every class at 0.5 to 25 years from the epoch, the median difference was 0.005 to 0.04 arcseconds in every class; 90% were within 0.15 arcseconds, except near-Earth objects and comets 7 to 25 years out (about 1 and 3 arcseconds). Sedna, Eris and Hektor stay within 0.02 arcseconds at 65 years. The model omits comet outgassing, asteroid masses and the Moon as a separate body, so comets and objects deep in an Earth encounter drift further. More than 100 years from the orbit epoch, predictions fall back to the two-body model (Sun and object only), which drifts by arcminutes within a few years. Every result reports an estimated position error, and orbits with arcs of 30 days or less are flagged. Confirm important matches with JPL Horizons for the same site and time. Supported years are 1972 through 2099.
 
-Earth's position comes from `data/earth.bin`, heliocentric vectors every three days generated with [ERFA epv00](https://github.com/liberfa/erfa/blob/master/src/epv00.c) (`pipeline/build_earth.py` regenerates it). Jupiter, Saturn, Uranus and Neptune come from `data/planets.bin`, JPL DE441 barycenter vectors every 20 days from 1900 to 2100 fetched from Horizons (`pipeline/build_planets.py` regenerates it); Mercury, Venus and Mars, and every planet outside that span, use Standish's approximate elements. Site positions use [MPC observatory constants](https://ssp.imcce.fr/webservices/data/displayIAUObsCodes.php).
+Earth's position comes from `data/earth.bin`, heliocentric vectors every three days generated with [ERFA epv00](https://github.com/liberfa/erfa/blob/master/src/epv00.c) (`pipeline/build_earth.py` regenerates it). Jupiter, Saturn, Uranus and Neptune come from `data/planets.bin`, JPL DE441 barycenter vectors every 20 days from 1900 to 2100 fetched from Horizons (`pipeline/build_planets.py` regenerates it); Mercury, Venus and Mars, and every planet outside that span, use Standish's approximate elements. Site positions come from the [MPC's list of observatory codes](https://minorplanetcenter.net/iau/lists/ObsCodes.html), saved with its retrieval date in `data/observatories.tsv` (`pipeline/build_observatories.py` regenerates it). Every tool accepts any of its 2,711 ground-based codes, and `predict_orbit` also accepts 500, the geocenter. A code missing from the list, or a spacecraft or roving observer with no fixed place on Earth, is refused with an error naming it. Against JPL Horizons, near-Earth asteroids 0.05 to 0.17 AU away seen from Subaru (T09), Pan-STARRS 1 (F51) and Spacewatch (691) agreed to 0.03 to 0.16 arcseconds, while their parallax moved them 28 to 147 arcseconds from the geocentric position.
 
 ### MPC unlinked tracklets
 
@@ -222,7 +222,8 @@ orbit-atlas/
 │   ├── TNO.parquet, TNO.jsonl  TNO exports
 │   ├── counts.json         Snapshot counts
 │   ├── earth.bin           Earth positions for sky predictions
-│   └── planets.bin         Outer-planet positions (DE441) for the integrator
+│   ├── planets.bin         Outer-planet positions (DE441) for the integrator
+│   └── observatories.tsv   MPC observatory codes and site coordinates
 ├── pipeline/               Scripts that rebuild the catalog from JPL and MPC
 ├── tests/                  Unit tests
 ├── docs/RELEASE.md         Snapshot accounting and checks
