@@ -20,7 +20,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
 import re
-from math import atan2, cos, degrees, dist, hypot, isfinite, radians, sin, sqrt, tau
+from math import atan2, cos, degrees, dist, exp, hypot, isfinite, log, radians, sin, sqrt, tau
 import sqlite3
 
 from orbit_atlas import itf_index as itf
@@ -378,6 +378,47 @@ def _years_since_observed(orb, jd):
     return max(first - jd, jd - last, 0) / 365.25
 
 
+# Short arcs without a sigma_a_au: a model of the actual error, fitted by
+# pipeline/calibrate_short_arc.py to the catalog's own short-arc JPL orbits (arcs of 60 days or
+# less) against their MPC orbits from arcs at least 180 days longer. The model gives the median
+# actual error; SHORT_ARC_THREE_SIGMA turns that into 3 sigma for a one-dimensional Gaussian
+# (the error runs along the orbit), keeping the 3-sigma meaning of the other estimates.
+SHORT_ARC_MAX_DAYS = 60
+SHORT_ARC_MIN_DAYS_OUTSIDE = 10   # the calibration starts 10 days outside the arc
+SHORT_ARC_COEFFICIENTS = (1.0638, 0.9793, -0.1635, -0.7271, 0.5627, -0.5061, 0.6775, -1.1044)
+SHORT_ARC_MAX_YEARS = 9.4         # past the calibrated span the error grows in proportion to time
+SHORT_ARC_THREE_SIGMA = 3 / 0.6745  # the median of |z| for a standard normal is 0.6745
+
+
+def short_arc_features(arc_days, days_outside, r_au, delta_au, code):
+    """The terms of the short-arc model, shared with pipeline/calibrate_short_arc.py."""
+    lt = log(max(days_outside, SHORT_ARC_MIN_DAYS_OUTSIDE) / 365.25)
+    return [1.0, lt, lt * lt, log(max(arc_days, 2.0) / 10), log(r_au), log(delta_au), float(code),
+            max(log(r_au / 6), 0.0)]
+
+
+def short_arc_sigma(arc_days, days_outside, r_au, delta_au, code):
+    """1-sigma sky-plane error (arcsec) of an orbit from a short arc, from the calibrated model."""
+    days = max(days_outside, SHORT_ARC_MIN_DAYS_OUTSIDE)
+    held = min(days, SHORT_ARC_MAX_YEARS * 365.25)
+    terms = short_arc_features(arc_days, held, r_au, delta_au, code)
+    median = exp(sum(c * v for c, v in zip(SHORT_ARC_COEFFICIENTS, terms))) * days / held
+    return SHORT_ARC_THREE_SIGMA * median / 3
+
+
+def _arc_days(orb):
+    """Length of the observed arc in days, from the catalog or from first_obs and last_obs."""
+    arc = (orb.get("quality") or {}).get("arc_days")
+    if arc is not None:
+        return arc
+    try:
+        first = datetime.fromisoformat(orb["first_obs"])
+        last = datetime.fromisoformat(orb["last_obs"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (last - first).days
+
+
 def uncertainty_estimate(orb, jds):
     """Rough 1-sigma sky-plane uncertainty (arcsec) at the given TT Julian dates.
 
@@ -386,7 +427,9 @@ def uncertainty_estimate(orb, jds):
     r / delta to an angle on the sky. The time is floored at 0.25 years. It omits the
     mean-anomaly uncertainty, so treat it as an order of magnitude.
 
-    Without sigma_a it falls back on the condition code, which is defined by the in-orbit
+    Without sigma_a, an orbit from an arc of 60 days or less with a condition code uses the
+    short-arc model (short_arc_sigma), calibrated on the catalog's own short-arc orbits.
+    Otherwise it falls back on the condition code, which is defined by the in-orbit
     longitude runoff in arcsec per decade: code U spans 648000^((U-1)/9) to 648000^(U/9).
     The class midpoint over the time since observed stands in for 3 sigma. That fallback is
     coarser and leans high: against Horizons' 3-sigma for 398 predictions its median was 1.8
@@ -396,14 +439,17 @@ def uncertainty_estimate(orb, jds):
 
 
 def _orbit_uncertainty(orb, jds):
-    """(1-sigma arcsec or None, source) where source is covariance, sigma_a_au, condition_code or None."""
+    """(1-sigma arcsec or None, source) where source is covariance, sigma_a_au, short_arc,
+    condition_code or None."""
     if orb.get("covariance") is not None:
         from orbit_atlas.orbit_fit import sky_sigma
         return max(sky_sigma(orb, jd) for jd in jds), "covariance"
     q = orb.get("quality") or {}
     sigma_a = q.get("sigma_a_au")
     code = str(q["condition_code"]) if q.get("condition_code") is not None else ""
+    arc = _arc_days(orb)
     source = ("sigma_a_au" if sigma_a and orb.get("a_au") and orb.get("period_days")
+              else "short_arc" if code.isdigit() and arc is not None and arc <= SHORT_ARC_MAX_DAYS
               else "condition_code" if code.isdigit() else None)
     if source is None:
         return None, None
@@ -415,6 +461,9 @@ def _orbit_uncertainty(orb, jds):
         helio = heliocentric(orb, jd)
         r = sqrt(sum(x * x for x in helio))
         delta = dist(helio, earth(jd)) if EARTH_FIRST_JD <= jd < EARTH_LAST_JD - 4 else r
+        if source == "short_arc":
+            worst = max(worst, short_arc_sigma(arc, gap * 365.25, r, max(delta, 1e-6), int(code)))
+            continue
         if source == "sigma_a_au":
             n_deg_year = 360.0 / (orb["period_days"] / 365.25)
             drift = 1.5 * sigma_a / orb["a_au"] * n_deg_year * max(gap, 0.25) * 3600
@@ -510,6 +559,14 @@ def reliability(orb, times):
 
     # 2. Orbit-fit uncertainty, grown over the time since the object was last observed.
     sigma, sigma_source = _orbit_uncertainty(orb, jds)
+    if sigma_source == "short_arc":
+        # The calibrated short-arc estimate already accounts for condition code 9 (it was as
+        # accurate for code 9 as for the other codes), so the estimate decides the level.
+        for reason in [h for h in hard if h.startswith("condition code 9")]:
+            hard.remove(reason)
+            soft.append(reason)
+        if level == "unconstrained" and not hard:
+            level = "weak"  # the remaining reasons, and the estimate below, can still raise it
     three = None if sigma is None else min(3 * sigma, MAX_ARCSEC)
     gap = max((g for g in (_years_since_observed(orb, jd) for jd in jds) if g is not None), default=None)
     if three is not None and three > 60:
