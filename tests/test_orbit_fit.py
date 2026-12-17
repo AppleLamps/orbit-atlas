@@ -139,8 +139,11 @@ class FitTests(unittest.TestCase):
         lines = lines_for(ARROKOTH, "2026-05-20T05:00:00Z", [0, 1, 30, 31, 60], sigma=0.1, seed=1)
         decoy = [shifted(line, 5) for line in lines_for(ARROKOTH, "2026-06-05T05:00:00Z", [0], name="decoy")]
         r = fit_orbit(json.dumps(ARROKOTH), lines + decoy, sigma_arcsec=0.1, anchor=False)
-        self.assertEqual(r["verdict"], "does not fit")
+        self.assertEqual(r["verdict"], "partly fits", r["summary"])
         self.assertIn("decoy", r["summary"])
+        results = {t["tracklet"]: t["result"] for t in r["tracklets"]}
+        self.assertEqual(results.pop("decoy"), "rejected")
+        self.assertEqual(set(results.values()), {"fits"})
         rejected = [o for o in r["observations"] if o["rejected"]]
         self.assertEqual({o["tracklet"] for o in rejected}, {"decoy"})
         self.assertEqual(len(rejected), len(r["rejected"]))
@@ -155,11 +158,16 @@ class FitTests(unittest.TestCase):
         self.assertEqual(good["anchor"]["pseudo_observations"], 30)
         self.assertLess(good["anchor"]["largest_shift_arcsec"], 0.1)
         self.assertEqual(good["chi_square"]["degrees_of_freedom"], 4)
+        self.assertEqual([(t["tracklet"], t["result"]) for t in good["tracklets"]], [("good", "fits")])
         both = fit_orbit("Arrokoth", lines + bad, sigma_arcsec=0.1)
-        self.assertEqual(both["verdict"], "does not fit")
+        self.assertEqual(both["verdict"], "partly fits", both["summary"])
+        self.assertTrue(both["summary"].startswith("partly fits: 2 of 4 observations (good)"), both["summary"])
         self.assertEqual({o["tracklet"] for o in both["observations"] if o["rejected"]}, {"bad"})
+        self.assertEqual([(t["tracklet"], t["observations"], t["rejected"], t["result"]) for t in both["tracklets"]],
+                         [("good", 2, 0, "fits"), ("bad", 2, 2, "rejected")])
         alone = fit_orbit("Arrokoth", bad, sigma_arcsec=0.1)
         self.assertEqual(alone["verdict"], "does not fit")
+        self.assertIn(alone["tracklets"][0]["result"], ("rejected", "does not fit"))
 
     def test_the_fitted_covariance_sets_the_prediction_uncertainty(self):
         lines = lines_for(ARROKOTH, "2026-05-20T05:00:00Z", [0, 1, 30, 31, 60], sigma=0.1, seed=4)
@@ -234,7 +242,11 @@ class RealIndexTests(unittest.TestCase):
         self.assertLess(ok["rms_arcsec"], 0.1)
         bad = fit_orbit("2025 NQ549", ["T09:t830012"])
         self.assertEqual(bad["verdict"], "does not fit")
+        self.assertEqual(bad["tracklets"][0]["result"], "does not fit")
         both = fit_orbit("2025 NQ549", ["T09:t830011", "T09:t830012"])
+        self.assertEqual(both["verdict"], "partly fits", both["summary"])
+        self.assertEqual({t["tracklet"]: t["result"] for t in both["tracklets"]},
+                         {"t830011": "fits", "t830012": "rejected"})
         self.assertEqual({o["tracklet"] for o in both["observations"] if o["rejected"]}, {"t830012"})
         self.assertLess(both["rms_arcsec"], 0.1)
 

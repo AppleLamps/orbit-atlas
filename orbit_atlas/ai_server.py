@@ -52,8 +52,9 @@ main-belt asteroid or comet never matches there.
 (precovery, recovery, linking a short arc) -> itf_path_search, with control_paths=8 to measure \
 how many leads chance alone gives.
 - Does a lead, a tracklet or a set of MPC 80-column observations belong to an object or orbit; \
-what orbit do they give together -> fit_orbit. Its verdict is fits or does not fit, with \
-residuals per observation, and its fitted orbit (with covariance) can go back into the other tools.
+what orbit do they give together -> fit_orbit. Its verdict is fits, partly fits (some \
+observations rejected, the rest fit) or does not fit, with a result per tracklet and residuals \
+per observation, and its fitted orbit (with covariance) can go back into the other tools.
 Questions the tools cannot answer: live or current orbits, sky searches over all object classes \
 at once, positions seen from spacecraft or roving observers (only ground-based MPC observatory \
 codes and the geocenter, 500, are accepted), and official identifications. Say so and suggest JPL \
@@ -70,7 +71,7 @@ that estimate, and never give an unconstrained or unknown position as where the 
 - A missing match is never evidence of a discovery, and an ITF lead or Sky Match candidate is \
 never an official identification. Report a lead with separation_arcsec, search_radius_arcsec and, \
 when measured, chance_leads_as_close; test it with fit_orbit before calling it likely, and report \
-the verdict, rms_arcsec and any rejected observations.
+the verdict, each tracklet's result, rms_arcsec and any rejected observations.
 - Read every notes, note and message field before answering: they flag placeholder orbits, \
 sparse fields, partial coverage and ambiguous names.
 The full guide is the orbit-atlas://guide resource when your client reads resources."""
@@ -128,7 +129,7 @@ def describe_catalog() -> dict:
             "predict_orbit": "Sky position (RA/Dec J2000), distance and motion of one object or supplied orbit at a UTC time, from any ground-based MPC observatory code or the geocenter (500), with a reliability rating.",
             "sky_match": "Which cataloged TNOs lie near a measured position from any ground-based MPC observatory; TNOs only. Also checks the ITF near the exposure.",
             "itf_path_search": "Unlinked ITF tracklets along an object's or orbit's predicted path between two dates; control_paths measures the chance-lead rate.",
-            "fit_orbit": "Fits an object's or orbit's elements to MPC 80-column observations and ITF tracklets (such as itf_path_search leads): verdict fits or does not fit, RMS, residuals per observation, rejected outliers, and a fitted orbit with covariance.",
+            "fit_orbit": "Fits an object's or orbit's elements to MPC 80-column observations and ITF tracklets (such as itf_path_search leads): verdict fits, partly fits (some observations rejected, the rest fit) or does not fit, a result per tracklet, RMS, residuals per observation, rejected outliers, and a fitted orbit with covariance.",
         },
         "fields": fields,
         "sky_match": "Offline primary and MPC TNO predictions, topocentric for the exposure's observatory (two-body screen, then the Sun-and-planets model for candidates), and local ITF matching. Use J2000 degrees, UTC midpoints and a radius in arcseconds.",
@@ -381,15 +382,19 @@ def fit_orbit(
     rejects observations beyond 3 sigma for the whole set. Use it to test itf_path_search leads:
     pass the object and the lead or its tracklet id; with alternatives on one night, pass them
     together and see which is rejected.
-    verdict is fits or does not fit and summary says why in one sentence. rms_arcsec is the
-    residual RMS per coordinate; observations lists residual_ra_arcsec and residual_dec_arcsec
-    for each, and rejected the outliers. chi_square gives the probability of residuals this large
-    by chance. orbit is the fitted orbit with its covariance (null when the best fit is unbound):
-    pass it to predict_orbit, itf_path_search, sky_match or fit_orbit, whose reliability then
-    comes from that covariance. element_sigmas gives 1-sigma element uncertainties. anchor
-    reports how the catalog orbit held the fit (largest_shift_arcsec: how far it moved).
-    A fit makes a lead likelier; it is never an official linkage. Report the verdict, rms_arcsec,
-    rejected observations, the ITF snapshot date, and read notes."""
+    verdict is fits (nothing rejected and the chi-square test passes), partly fits (some
+    observations rejected, the rest pass; the usual result for same-night alternatives when one
+    is the object) or does not fit, and summary says why in one sentence. tracklets gives each
+    tracklet's result: fits, rejected, partly rejected or does not fit. rms_arcsec is the
+    residual RMS per coordinate over the kept observations; observations lists
+    residual_ra_arcsec and residual_dec_arcsec for each, and rejected the outliers. chi_square
+    gives the probability of residuals this large by chance. orbit is the fitted orbit with its
+    covariance (null when the best fit is unbound): pass it to predict_orbit, itf_path_search,
+    sky_match or fit_orbit, whose reliability then comes from that covariance. element_sigmas
+    gives 1-sigma element uncertainties. anchor reports how the catalog orbit held the fit
+    (largest_shift_arcsec: how far it moved).
+    A fit makes a lead likelier; it is never an official linkage. Report the verdict, each
+    tracklet's result, rms_arcsec, rejected observations, the ITF snapshot date, and read notes."""
     return orbit_fit_module.fit_orbit(orbit, observations, sigma_arcsec, anchor)
 
 
