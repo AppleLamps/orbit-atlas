@@ -570,9 +570,33 @@ def _count(n, word):
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+def _label(record):
+    return record["tracklet"] or f"{record['station']} {_iso(record['utc'])[:10]}"
+
+
 def _names(records):
-    names = list(dict.fromkeys(r["tracklet"] or f"{r['station']} {_iso(r['utc'])[:10]}" for r in records))
+    names = list(dict.fromkeys(_label(r) for r in records))
     return ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+
+
+def _tracklets(rows, kept_fit):
+    """One entry per tracklet (or station and night for MPC lines without one), in input order.
+    result is rejected when all its observations were rejected, partly rejected when some were,
+    and otherwise fits when the kept observations fit, or does not fit when they do not."""
+    groups = {}
+    for row in rows:
+        key = (row["station"], row["tracklet"] or row["utc"][:10])
+        groups.setdefault(key, []).append(row)
+    out = []
+    for (station, name), members in groups.items():
+        dropped = sum(r["rejected"] for r in members)
+        result = ("rejected" if dropped == len(members) else "partly rejected" if dropped else
+                  "fits" if kept_fit else "does not fit")
+        out.append({"tracklet": members[0]["tracklet"], "station": station,
+                    "night": None if members[0]["tracklet"] else name,
+                    "observations": len(members), "rejected": dropped,
+                    "largest_residual_sigma": max(r["residual_sigma"] for r in members), "result": result})
+    return out
 
 
 def fit_orbit(orbit, observations, sigma_arcsec: float = SIGMA_ARCSEC, anchor: bool = True) -> dict:
@@ -587,10 +611,13 @@ def fit_orbit(orbit, observations, sigma_arcsec: float = SIGMA_ARCSEC, anchor: b
 
     Observations whose residual lies beyond 3 sigma for the whole set (each of n observations
     tested at probability 0.0027 / n) are rejected, a tracklet-night or a single observation at a
-    time, whichever leaves the more probable fit, and the fit repeated. verdict is "fits" when no observation was
-    rejected and the chi-square test passes at 3 sigma, otherwise "does not fit"; summary says
-    why in one sentence. orbit in the result carries the fitted elements and their covariance,
-    and can be passed to predict_orbit, itf_path_search, sky_match or fit_orbit."""
+    time, whichever leaves the more probable fit, and the fit repeated. verdict is "fits" when
+    the fit converged, no observation was rejected and the chi-square test passes at 3 sigma;
+    "partly fits" when some observations were rejected and the rest pass it (as when same-night
+    alternatives are passed together and one is the object); otherwise "does not fit". summary
+    says why in one sentence, and tracklets gives the result for each tracklet. orbit in the
+    result carries the fitted elements and their covariance, and can be passed to predict_orbit,
+    itf_path_search, sky_match or fit_orbit."""
     from orbit_atlas.orbit_tools import _summary, parse_orbit
 
     sigma = float(sigma_arcsec)
@@ -676,35 +703,39 @@ def fit_orbit(orbit, observations, sigma_arcsec: float = SIGMA_ARCSEC, anchor: b
                   "covariance": {"basis": COVARIANCE_BASIS, "matrix": covariance}}
 
     count = len(new)
+    good = [every[i] for i in accepted]
+    passes = probability is None or probability >= FIT_P_LIMIT
+    where = (" of an orbit that still keeps the catalog arc within its uncertainty" if pseudo else
+             " of an orbit consistent with its prior covariance" if prior else " of the fitted orbit")
+    test = (f", but {2 * len(good)} measurements cannot overdetermine 6 unknowns, so any orbit through them "
+            "would fit" if probability is None else f" (chi-square probability {probability:.2g})")
+    if bad:
+        worst = max(hypot(res[2 * i], res[2 * i + 1]) for i in new if i in rejected)
+        beyond = (f"lie beyond 3 sigma (for {_count(count, 'observation')}) of the best orbit"
+                  f"{' that keeps the catalog arc' if anchored else ''}, up to {worst:.3g} arcsec away, "
+                  "and were rejected")
     if not converged:
         verdict = "does not fit"
         summary = (f"does not fit: the fit did not converge in {MAX_ITERATIONS} iterations, so these "
                    "observations and this orbit could not be reconciled.")
+    elif bad and good and passes:
+        verdict = "partly fits"
+        summary = (f"partly fits: {len(good)} of {_count(count, 'observation')} ({_names(good)}) lie within "
+                   f"{rms:.2g} arcsec RMS{where}{test}; the other {len(bad)} ({_names(bad)}) {beyond}.")
     elif bad:
-        worst = max(hypot(res[2 * i], res[2 * i + 1]) for i in new if i in rejected)
         verdict = "does not fit"
-        summary = (f"does not fit: {len(bad)} of {_count(count, 'observation')} ({_names(bad)}) lie beyond 3 sigma "
-                   f"(for {_count(count, 'observation')}) of the best orbit{' that keeps the catalog arc' if anchored else ''}, up to "
-                   f"{worst:.3g} arcsec away, and were rejected")
-        good = [every[i] for i in accepted]
-        summary += (f"; the other {len(good)} ({_names(good)}) fit within {rms:.2g} arcsec RMS."
-                    if good else ".")
-    elif probability is not None and probability < FIT_P_LIMIT:
+        summary = f"does not fit: {len(bad)} of {_count(count, 'observation')} ({_names(bad)}) {beyond}"
+        summary += (f"; the other {len(good)} ({_names(good)}) still fail the chi-square test "
+                    f"(probability {probability:.2g})." if good else ".")
+    elif not passes:
         verdict = "does not fit"
         summary = (f"does not fit: no observation is an outlier on its own, but together they pull the orbit "
                    f"further than {'the catalog arc allows' if anchored else 'their uncertainty allows'} "
                    f"(chi-square probability {probability:.2g}).")
     else:
         verdict = "fits"
-        where = (" of an orbit that still keeps the catalog arc within its uncertainty" if pseudo else
-                 " of an orbit consistent with its prior covariance" if prior else " of the fitted orbit")
         summary = (f"fits: all {_count(count, 'observation')} ({_names(records)}) lie within "
-                   f"{rms:.2g} arcsec RMS{where}")
-        if probability is None:
-            summary += (f", but {2 * count} measurements cannot overdetermine 6 unknowns, so any orbit "
-                        "through them would fit.")
-        else:
-            summary += f" (chi-square probability {probability:.2g})."
+                   f"{rms:.2g} arcsec RMS{where}{test}.")
     if dropped:
         notes.append(f"{_count(dropped, 'direction')} of the six unknowns are not determined by these data; "
                      "the covariance leaves them out, so it understates the uncertainty.")
@@ -715,6 +746,7 @@ def fit_orbit(orbit, observations, sigma_arcsec: float = SIGMA_ARCSEC, anchor: b
     out = {"verdict": verdict, "summary": summary, "rms_arcsec": None if rms is None else round(rms, 4),
            "rms_note": "Per coordinate, over the observations that were not rejected.",
            "observations": rows,
+           "tracklets": _tracklets(rows, verdict != "does not fit"),
            "rejected": [f"{r['tracklet'] or r['station']} {_iso(r['utc'])}" for r in bad],
            "chi_square": {"value": round(chi2, 4), "degrees_of_freedom": dof,
                           "probability": None if probability is None else float(f"{probability:.3g}")},
